@@ -1,0 +1,466 @@
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+import importlib.util
+
+_spec = importlib.util.spec_from_file_location("thread_cli", os.path.join(os.path.dirname(__file__), "..", "thread.py"))
+thread = importlib.util.module_from_spec(_spec)
+sys.modules["thread_cli"] = thread
+_spec.loader.exec_module(thread)
+
+CLAUDE_ID = "11111111-2222-4333-8444-555555555555"
+CLAUDE_ID2 = "11111111-9999-4333-8444-555555555555"
+CODEX_ID = "01a00000-0000-7000-8000-000000000001"
+CODEX_SEG = "01a00000-0000-7000-8000-0000000000aa"
+CODEX_ID2 = "01a00000-0000-7000-8000-000000000002"
+OMP_ID = "01b00000-0000-7000-8000-000000000003"
+
+
+def iso(offset):
+    """ISO timestamp `offset` seconds after a fixed start."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(1796000000 + offset)) + ".000Z"
+
+
+def write_jsonl(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def claude_rows():
+    u = lambda uid, parent, content, ts, **kw: dict(
+        type="user", uuid=uid, parentUuid=parent, timestamp=iso(ts), cwd="/work/proj", gitBranch="feat/x",
+        sessionId=CLAUDE_ID, message={"role": "user", "content": content}, **kw)
+    a = lambda uid, parent, content, ts: dict(
+        type="assistant", uuid=uid, parentUuid=parent, timestamp=iso(ts), cwd="/work/proj",
+        message={"role": "assistant", "model": "claude-test", "content": content})
+    return [
+        {"type": "ai-title", "aiTitle": "Fix the parser", "sessionId": CLAUDE_ID},
+        u("u1", None, "<system-reminder>ignore me</system-reminder>Please fix the parser bug", 0),
+        a("a1", "u1", [{"type": "text", "text": "Looking at the parser."}], 1),
+        # Two parallel tool calls: siblings in the tree, both must survive.
+        a("a2", "a1", [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make test"}}], 2),
+        a("a3", "a2", [{"type": "tool_use", "id": "t2", "name": "Edit",
+                        "input": {"file_path": "/work/proj/src/parse.py", "old_string": "x = 1", "new_string": "x = 2"}}], 2),
+        u("r1", "a2", [{"type": "tool_result", "tool_use_id": "t1", "content": "Exit code 1\nFAILED test_parse SECRET_TOKEN"}], 3),
+        u("r2", "a3", [{"type": "tool_result", "tool_use_id": "t2", "content": "ok"}], 3),
+        a("a4", "r2", [{"type": "text", "text": "Fixed it; tests pass now."}], 4),
+        {"type": "system", "subtype": "turn_duration", "uuid": "s1", "parentUuid": "a4", "timestamp": iso(5)},
+        # Abandoned branch: the user rewound and re-asked from s1.
+        u("u2", "s1", "Old question that was rewound", 10),
+        a("a5", "u2", [{"type": "text", "text": "Answer to the rewound question."}], 11),
+        u("u3", "s1", "New question after the rewind", 20),
+        {"type": "attachment", "uuid": "q1", "parentUuid": "u3", "timestamp": iso(21),
+         "attachment": {"type": "queued_command", "prompt": "also update the docs"}},
+        a("a6", "q1", [{"type": "text", "text": "Answering the new question. See 01a00000-0000-7000-8000-000000000002."}], 22),
+        {"type": "system", "subtype": "compact_boundary", "uuid": "c1", "parentUuid": None,
+         "logicalParentUuid": "a6", "timestamp": iso(30)},
+        u("u4", "c1", "This session is being continued from a previous conversation. Summary: stuff", 31),
+        u("u5", "u4", [{"type": "image", "source": {}}, {"type": "text", "text": "What about this screenshot?"}], 40),
+        a("a7", "u5", [{"type": "text", "text": "The screenshot shows the error dialog."}], 41),
+        {"type": "custom-title", "customTitle": "Parser fix", "sessionId": CLAUDE_ID},
+        {"type": "pr-link", "prUrl": "https://github.com/x/y/pull/1", "sessionId": CLAUDE_ID},
+    ]
+
+
+def codex_rows_seg1():
+    ev = lambda o, ts, payload: {"timestamp": iso(ts), "ordinal": o, "type": "event_msg", "payload": payload}
+    item = lambda o, ts, it: ev(o, ts, {"type": "item_completed", "item": it})
+    return [
+        {"timestamp": iso(0), "ordinal": 0, "type": "session_meta",
+         "payload": {"id": CODEX_ID, "cwd": "/work/cx", "git": {"branch": "main"}, "history_base": None}},
+        ev(1, 1, {"type": "task_started", "turn_id": "T1"}),
+        item(2, 2, {"type": "UserMessage", "content": [{"type": "text", "text": "Implement the feature"}]}),
+        item(3, 3, {"type": "AgentMessage", "content": [{"type": "Text", "text": "Done with step one."}], "phase": "final_answer"}),
+        ev(4, 4, {"type": "task_complete", "turn_id": "T1"}),
+        # Rows from here on were abandoned when the user edited the next message.
+        ev(5, 5, {"type": "task_started", "turn_id": "T2"}),
+        item(6, 6, {"type": "UserMessage", "content": [{"type": "text", "text": "Abandoned follow-up"}]}),
+    ]
+
+
+def codex_rows_seg2(running):
+    ev = lambda o, ts, payload: {"timestamp": iso(ts), "ordinal": o, "type": "event_msg", "payload": payload}
+    item = lambda o, ts, it: ev(o, ts, {"type": "item_completed", "item": it})
+    rows = [
+        {"timestamp": iso(10), "ordinal": 0, "type": "session_meta",
+         "payload": {"id": CODEX_ID, "cwd": "/work/cx", "history_base": {"thread_id": CODEX_ID, "end_ordinal_exclusive": 5}}},
+        {"timestamp": iso(10), "ordinal": 1, "type": "turn_context", "payload": {"model": "gpt-test", "effort": "high", "cwd": "/work/cx"}},
+        ev(2, 11, {"type": "task_started", "turn_id": "T3"}),
+        item(3, 12, {"type": "UserMessage", "content": [{"type": "text", "text": "Edited follow-up"}]}),
+        item(4, 13, {"type": "CommandExecution", "command": ["/bin/zsh", "-lc", "swift test"], "exit_code": 1,
+                     "aggregated_output": "error: missing semicolon in Lexer.swift", "status": "completed"}),
+        item(5, 14, {"type": "FileChange", "changes": {"/work/cx/Sources/Lexer.swift": {"type": "update", "unified_diff": "@@ -1 +1 @@\n-a\n+b"}},
+                     "status": "completed"}),
+        item(6, 15, {"type": "SubAgentActivity", "agent_thread_id": CODEX_ID2, "kind": "spawned"}),
+        item(7, 16, {"type": "ExitedReviewMode", "review_output": {"findings": [
+            {"title": "[P1] Lexer drops the last token", "body": "Off by one.",
+             "code_location": {"absolute_file_path": "/work/cx/Sources/Lexer.swift", "line_range": {"start": 3, "end": 5}}}]}}),
+    ]
+    if not running:
+        rows.append(item(8, 17, {"type": "AgentMessage", "content": [{"type": "Text", "text": "All fixed."}], "phase": "final_answer"}))
+        rows.append(ev(9, 18, {"type": "task_complete", "turn_id": "T3"}))
+    return rows
+
+
+def omp_rows():
+    return [
+        {"type": "title", "title": "\U000f0520 OMP: tidy the build"},
+        {"type": "session", "id": OMP_ID, "timestamp": iso(0), "cwd": "/work/omp"},
+        {"type": "model_change", "id": "m0", "parentId": None, "timestamp": iso(0), "model": "omp-model"},
+        {"type": "custom", "customType": "session_activation", "id": "x0", "parentId": "m0", "timestamp": iso(0)},
+        {"type": "message", "id": "m1", "parentId": "x0", "timestamp": iso(1),
+         "message": {"role": "user", "content": [{"type": "text", "text": "Tidy the build script"}]}},
+        {"type": "message", "id": "m2", "parentId": "m1", "timestamp": iso(2),
+         "message": {"role": "assistant", "stopReason": "toolUse", "content": [
+             {"type": "toolCall", "id": "c1", "name": "edit",
+              "arguments": {"i": "Simplify build flags", "input": "[scripts/build.sh#AB12]\nPUT 3=3:\n+set -e"}}]}},
+        {"type": "message", "id": "m3", "parentId": "m2", "timestamp": iso(3),
+         "message": {"role": "toolResult", "toolCallId": "c1", "toolName": "edit", "isError": False,
+                     "content": [{"type": "text", "text": "edited"}]}},
+        {"type": "message", "id": "m4", "parentId": "m3", "timestamp": iso(4),
+         "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "Build script tidied."}]}},
+        {"type": "custom", "customType": "session_exit", "id": "x1", "parentId": "m4", "timestamp": iso(5)},
+    ]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR", "CLAUDE_CODE_SESSION_ID")}
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")
+        os.environ["CODEX_HOME"] = os.path.join(self.tmp, "codex")
+        os.environ["THREAD_OMP_DIR"] = os.path.join(self.tmp, "omp")
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.reset()
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.reset()
+
+    def reset(self):
+        thread._INDEX = None
+        thread._PEEK.clear()
+        thread._REG = None
+        thread._CODEX_DB = {}
+
+    def age(self, path, seconds):
+        t = time.time() - seconds
+        os.utime(path, (t, t))
+
+    def claude(self, rows=None, sid=CLAUDE_ID, age=3600):
+        p = os.path.join(self.tmp, "claude", "projects", "-work-proj", f"{sid}.jsonl")
+        write_jsonl(p, rows if rows is not None else claude_rows())
+        self.age(p, age)
+        return p
+
+    def codex(self, running=False, compress=False):
+        d = os.path.join(self.tmp, "codex", "sessions", "2026", "12", "01")
+        p1 = os.path.join(d, f"rollout-2026-12-01T00-00-00-{CODEX_ID}.jsonl")
+        p2 = os.path.join(d, f"rollout-2026-12-01T00-00-10-{CODEX_ID}_{CODEX_SEG}.jsonl")
+        write_jsonl(p1, codex_rows_seg1())
+        write_jsonl(p2, codex_rows_seg2(running))
+        if compress:
+            for p in (p1, p2):
+                try:
+                    import compression.zstd as zstd
+                    with open(p, "rb") as f, zstd.open(p + ".zst", "wb") as g:
+                        g.write(f.read())
+                except ImportError:  # Python < 3.14: use the zstd binary, as thread.py does
+                    if not shutil.which("zstd"):
+                        self.skipTest("needs Python 3.14+ or the zstd binary")
+                    subprocess.run(["zstd", "-q", p, "-o", p + ".zst"], check=True)
+                os.remove(p)
+            p1, p2 = p1 + ".zst", p2 + ".zst"
+        self.age(p1, 7200)
+        self.age(p2, 30 if running else 3600)
+        return p2
+
+    def omp(self):
+        p = os.path.join(self.tmp, "omp", "sessions", "-work-omp", f"2026-12-01T00-00-00-000Z_{OMP_ID}.jsonl")
+        write_jsonl(p, omp_rows())
+        self.age(p, 600)
+        return p
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = thread.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+
+class ClaudeTests(Base):
+    def test_rewind_dropped_parallel_tools_kept(self):
+        self.claude()
+        th = thread.load(thread.resolve(CLAUDE_ID))
+        users = [i["text"] for t in th.turns for i in t["items"] if i["kind"] == "user"]
+        self.assertIn("Please fix the parser bug", users)            # system reminder stripped
+        self.assertNotIn("Old question that was rewound", users)     # abandoned branch
+        self.assertIn("New question after the rewind", users)
+        self.assertIn("also update the docs", users)                 # queued while busy
+        tools = th.tools()
+        self.assertEqual([t["name"] for t in tools], ["Bash", "Edit"])  # both parallel calls kept
+        self.assertTrue(tools[0]["failed"])
+        self.assertEqual(tools[0]["exit"], 1)
+        self.assertEqual(th.title, "Parser fix")                     # custom title beats ai title
+        self.assertEqual(th.branch, "feat/x")
+        self.assertEqual(th.model, "claude-test")
+        self.assertEqual(th.compactions, 1)
+        self.assertEqual(th.prs, ["https://github.com/x/y/pull/1"])
+        self.assertEqual(th.related.get(CODEX_ID2), "mentioned") if (("codex", CODEX_ID2) in thread.index()) else None
+        self.assertEqual(list(th.file_changes()), ["/work/proj/src/parse.py"])
+        self.assertEqual(th.status, "closed")
+        self.assertTrue(any("pasted image" in d for _, d in th.attachments))
+
+    def test_live_registry_status(self):
+        self.claude()
+        reg = os.path.join(self.tmp, "claude", "sessions", f"{os.getpid()}.json")
+        os.makedirs(os.path.dirname(reg))
+        with open(reg, "w") as f:
+            json.dump({"pid": os.getpid(), "sessionId": CLAUDE_ID, "status": "busy", "kind": "bg"}, f)
+        th = thread.load(thread.resolve(CLAUDE_ID))
+        self.assertEqual(th.status, "running")
+
+    def test_read_output(self):
+        self.claude()
+        code, out, _ = self.run_cli("read", CLAUDE_ID[:8])
+        self.assertEqual(code, 0)
+        self.assertIn('claude thread 11111111-2222-4333-8444-555555555555 — "Parser fix"', out)
+        self.assertIn("USER: Please fix the parser bug", out)
+        self.assertIn("· ✗ $ make test (exit 1)", out)
+        self.assertIn("edit /work/proj/src/parse.py", out)
+        self.assertIn("USER (queued while busy): also update the docs", out)
+        self.assertIn("[context compacted; summary:", out)
+        self.assertNotIn("SECRET_TOKEN", out)  # tool output stays out of the default view
+        self.assertIn("thread grep", out)
+        self.assertIn("--since", out)
+
+
+class CodexTests(Base):
+    def check_thread(self, th):
+        users = [i["text"] for t in th.turns for i in t["items"] if i["kind"] == "user"]
+        self.assertEqual(users, ["Implement the feature", "Edited follow-up"])
+        self.assertEqual(th.segments, 2)
+        self.assertEqual(th.model, "gpt-test")
+        self.assertEqual(th.effort, "high")
+        self.assertEqual(th.branch, "main")
+        self.assertEqual(th.related.get(CODEX_ID2), "subagent")
+        self.assertEqual(list(th.file_changes()), ["/work/cx/Sources/Lexer.swift"])
+        texts = [i["text"] for t in th.turns for i in t["items"] if i["kind"] == "assistant"]
+        self.assertTrue(any("[P1] Lexer drops the last token (Sources/Lexer.swift:3-5)" in x for x in texts))
+
+    def test_segments_and_items(self):
+        self.codex()
+        th = thread.load(thread.resolve(CODEX_ID))
+        self.check_thread(th)
+        self.assertEqual(th.status, "idle")
+
+    def test_zstd_segments(self):
+        self.codex(compress=True)
+        th = thread.load(thread.resolve(CODEX_ID))
+        self.check_thread(th)
+
+    def test_running_turn(self):
+        self.codex(running=True)
+        th = thread.load(thread.resolve(CODEX_ID))
+        self.assertEqual(th.status, "running")
+        self.assertEqual(th.turns[-1]["status"], "open")
+
+    def test_codex_link_and_segment_path(self):
+        p = self.codex()
+        self.assertEqual(thread.resolve(f"codex://threads/{CODEX_ID}").id, CODEX_ID)
+        e = thread.resolve(p)
+        self.assertEqual((e.agent, e.id), ("codex", CODEX_ID))
+        self.assertEqual(len(e.files), 2)  # a segment path reads the whole thread
+
+    def test_grep_reaches_outputs_and_diffs(self):
+        self.codex()
+        code, out, _ = self.run_cli("grep", CODEX_ID, "semicolon")
+        self.assertEqual(code, 0)
+        self.assertIn("output of `$ swift test`", out)
+        self.assertIn("»semicolon«", out)
+        code, out, _ = self.run_cli("grep", CODEX_ID, "^\\+b", "--in", "diffs")
+        self.assertIn("diff of `patch", out)
+
+    def test_changes(self):
+        self.codex()
+        code, out, _ = self.run_cli("changes", CODEX_ID, "--diff")
+        self.assertIn("M   Sources/Lexer.swift", out)
+        self.assertIn("@@ -1 +1 @@", out)
+
+
+class OmpTests(Base):
+    def test_parse(self):
+        self.omp()
+        th = thread.load(thread.resolve(OMP_ID))
+        self.assertEqual(th.status, "closed")
+        self.assertEqual(th.model, "omp-model")
+        self.assertEqual(list(th.file_changes()), ["/work/omp/scripts/build.sh"])
+        tool = th.tools()[0]
+        self.assertIn("Simplify build flags", tool["line"])
+        self.assertEqual(th.turns[-1]["status"], "completed")
+        code, out, _ = self.run_cli("meta", OMP_ID)
+        self.assertIn('"OMP: tidy the build"', out)  # icon-font glyph removed
+
+
+class ResolveTests(Base):
+    def test_ambiguous_prefix_lists_candidates(self):
+        self.codex()
+        d = os.path.join(self.tmp, "codex", "sessions", "2026", "12", "02")
+        write_jsonl(os.path.join(d, f"rollout-2026-12-02T00-00-00-{CODEX_ID2}.jsonl"),
+                    [{"timestamp": iso(0), "type": "session_meta", "payload": {"id": CODEX_ID2, "cwd": "/w"}}])
+        code, _, err = self.run_cli("read", "01a00000")
+        self.assertEqual(code, 1)
+        self.assertIn("matches 2 threads", err)
+        self.assertIn(CODEX_ID, err)
+        self.assertIn(CODEX_ID2, err)
+
+    def test_unknown_id(self):
+        code, _, err = self.run_cli("read", "99999999-2222-4333-8444-555555555555")
+        self.assertEqual(code, 1)
+        self.assertIn("no Claude, Codex or OMP session has id", err)
+
+    def test_id_inside_pasted_text_and_title(self):
+        self.claude()
+        self.assertEqual(thread.resolve(f"see {CLAUDE_ID} please").id, CLAUDE_ID)
+        self.assertEqual(thread.resolve("Parser fix").id, CLAUDE_ID)
+
+
+class BudgetTests(Base):
+    def long_thread(self, turns=40):
+        rows, parent = [], None
+        for n in range(turns):
+            uid, aid, tid, rid = f"u{n}", f"a{n}", f"t{n}", f"r{n}"
+            rows.append(dict(type="user", uuid=uid, parentUuid=parent, timestamp=iso(n * 10), cwd="/w",
+                             message={"role": "user", "content": f"PROMPT{n:02d} " + "please do the thing " * 30}))
+            rows.append(dict(type="assistant", uuid=f"x{n}", parentUuid=uid, timestamp=iso(n * 10 + 1),
+                             message={"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash",
+                                                                         "input": {"command": f"echo {n}"}}]}))
+            rows.append(dict(type="user", uuid=rid, parentUuid=f"x{n}", timestamp=iso(n * 10 + 2),
+                             message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "out"}]}))
+            rows.append(dict(type="assistant", uuid=aid, parentUuid=rid, timestamp=iso(n * 10 + 3),
+                             message={"role": "assistant", "content": [{"type": "text", "text": f"REPLY{n:02d} " + "detail " * 300}]}))
+            parent = aid
+        return rows
+
+    def test_fits_budget_and_keeps_prompts(self):
+        self.claude(self.long_thread())
+        code, out, _ = self.run_cli("read", CLAUDE_ID)
+        self.assertEqual(code, 0)
+        self.assertLess(len(out), 21000)
+        for n in range(40):
+            self.assertIn(f"PROMPT{n:02d}", out)             # every prompt survives
+        self.assertIn("REPLY39 " + "detail " * 299, out)     # newest reply intact
+        self.assertIn("REPLY38 " + "detail " * 299, out)
+        self.assertIn("[trimmed to fit 20000 chars", out)
+
+    def test_huge_newest_turn_is_thinned_in_the_middle(self):
+        # One long autonomous turn: hundreds of short commentary + tool-call pairs (seen in real Codex threads).
+        rows = [dict(type="user", uuid="u0", parentUuid=None, timestamp=iso(0), cwd="/w",
+                     message={"role": "user", "content": "BIGPROMPT run the whole plan"})]
+        parent = "u0"
+        for n in range(600):
+            rows.append(dict(type="assistant", uuid=f"c{n}", parentUuid=parent, timestamp=iso(1 + n),
+                             message={"role": "assistant", "content": [
+                                 {"type": "text", "text": f"STEP{n:03d} checking progress " + "x" * 120},
+                                 {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": f"echo {n}"}}]}))
+            rows.append(dict(type="user", uuid=f"r{n}", parentUuid=f"c{n}", timestamp=iso(1 + n),
+                             message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": "ok"}]}))
+            parent = f"r{n}"
+        rows.append(dict(type="assistant", uuid="fin", parentUuid=parent, timestamp=iso(700),
+                         message={"role": "assistant", "content": [{"type": "text", "text": "FINALREPLY all done"}]}))
+        self.claude(rows)
+        code, out, _ = self.run_cli("read", CLAUDE_ID)
+        self.assertEqual(code, 0)
+        self.assertLessEqual(len(out), 20000)
+        for want in ("BIGPROMPT", "FINALREPLY all done", "STEP000", "STEP599", "skipped; find them with grep"):
+            self.assertIn(want, out)
+
+    def test_tiny_budget_omits_old_turns_with_pointer(self):
+        self.claude(self.long_thread())
+        code, out, _ = self.run_cli("read", CLAUDE_ID, "--budget", "4000")
+        self.assertIn("omitted to fit; read them with --turns", out)
+
+    def test_turn_selection_and_since(self):
+        self.claude(self.long_thread(5))
+        code, out, _ = self.run_cli("read", CLAUDE_ID, "--turns", "2-3")
+        self.assertIn("PROMPT01", out)
+        self.assertIn("PROMPT02", out)
+        self.assertNotIn("PROMPT03", out)
+        code, out, _ = self.run_cli("read", CLAUDE_ID, "--turns", "-1")
+        self.assertIn("PROMPT04", out)
+        self.assertNotIn("PROMPT03", out)
+        code, out, _ = self.run_cli("read", CLAUDE_ID, "--since", iso(32))
+        self.assertIn("REPLY03", out)
+        self.assertNotIn("PROMPT03", out)
+        self.assertIn("(continued)", out)
+        code, out, _ = self.run_cli("read", CLAUDE_ID, "--after-turn", "5")
+        self.assertIn("(no turns match)", out)
+
+    def test_outputs_flag(self):
+        self.claude()
+        code, out, _ = self.run_cli("read", CLAUDE_ID, "--turns", "1", "--outputs")
+        self.assertIn("SECRET_TOKEN", out)
+        self.assertIn("+x = 2", out)
+
+    def test_parse_turns(self):
+        self.assertEqual(thread.parse_turns("1,3-4,-2", 10), {1, 3, 4, 9, 10})
+        self.assertEqual(thread.parse_turns("8-", 10), {8, 9, 10})
+        with self.assertRaises(thread.ThreadError):
+            thread.parse_turns("x", 3)
+
+
+class ListFindTests(Base):
+    def test_list_and_filters(self):
+        self.claude()
+        self.codex()
+        self.omp()
+        code, out, _ = self.run_cli("list")
+        lines = out.strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith(OMP_ID))  # newest first
+        code, out, _ = self.run_cli("list", "--agent", "codex")
+        self.assertIn(CODEX_ID, out)
+        self.assertNotIn(OMP_ID, out)
+        code, out, _ = self.run_cli("list", "--cwd", "/work/omp")
+        self.assertEqual(out.strip().splitlines()[0].split()[0], OMP_ID)
+        code, out, _ = self.run_cli("list", "--json")
+        self.assertEqual({r["agent"] for r in json.loads(out)}, {"claude", "codex", "omp"})
+
+    def test_find(self):
+        self.claude()
+        self.codex()
+        self.omp()
+        code, out, _ = self.run_cli("find", "tidy the build", "--since", "3650d")
+        self.assertIn(OMP_ID, out)
+        self.assertNotIn(CLAUDE_ID, out)
+        code, out, _ = self.run_cli("find", "SECRET_TOKEN", "--since", "3650d")
+        self.assertIn("no thread", out)                        # outputs not searched by default
+        code, out, _ = self.run_cli("find", "SECRET_TOKEN", "--since", "3650d", "--in", "all")
+        self.assertIn(CLAUDE_ID, out)
+
+    def test_meta_json(self):
+        self.codex()
+        code, out, _ = self.run_cli("meta", CODEX_ID, "--json")
+        d = json.loads(out)
+        self.assertEqual(d["agent"], "codex")
+        self.assertEqual(len(d["turns"]), 2)
+        self.assertEqual(d["files"][0]["path"], "/work/cx/Sources/Lexer.swift")
+
+
+if __name__ == "__main__":
+    unittest.main()

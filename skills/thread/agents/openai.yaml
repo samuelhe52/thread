@@ -1,0 +1,4 @@
+interface:
+  display_name: "thread"
+  short_description: "Read Claude Code, Codex and OMP sessions by id"
+  default_prompt: "Use $thread to read the session id in my message and tell me where that thread stopped."
