@@ -1,6 +1,6 @@
 ---
 name: thread
-description: Read another Claude Code, Codex or OMP session by its id with the local `thread` CLI. Use it whenever a message contains a session id (a bare UUID, a short id prefix, or a codex://threads/ link) or refers to another thread or session to read, check, summarize, continue, review or commit, and to find a thread by topic or list recent ones.
+description: "Read another Claude Code, Codex or OMP session with the local `thread` CLI. Use whenever a message contains a session id (a UUID, a short prefix, or a codex://threads/ link) or refers to another session, and to find or list sessions."
 ---
 
 # thread
