@@ -1,6 +1,6 @@
 # thread
 
-`thread` reads a Claude Code, Codex or OMP session when all you have is its id. It finds the transcript and returns a compact view of it that fits in an agent's context. Most of the time one call is enough to see what the thread asked for, what it did, and where it stopped.
+`thread` reads a Claude Code, Codex, OMP or Antigravity CLI session when all you have is its id. It finds the transcript and returns a compact view of it that fits in an agent's context. Most of the time one call is enough to see what the thread asked for, what it did, and where it stopped.
 
 It is one Python file with no dependencies beyond Python 3.11+. It reads `.jsonl.zst` Codex rollouts with Python 3.14's `compression.zstd`, or with the `zstd` binary on older Pythons. It only reads; it never writes to any session store.
 
@@ -46,7 +46,7 @@ thread list --running                     # working or waiting, most recent 15
 thread find 'reward hacking' --since 7d   # which thread talked about this?
 ```
 
-`REF` can be a full id, a unique prefix of 6 or more hex characters, a `codex://threads/<id>` link, a transcript path, a thread title, or a pasted message that contains a full id. Add `--agent claude|codex|omp` to search one store, and `--json` for machine-readable output.
+`REF` can be a full id, a unique prefix of 6 or more hex characters, a `codex://threads/<id>` link, a transcript path, a thread title, or a pasted message that contains a full id. Add `--agent claude|codex|omp|agy` to search one store, and `--json` for machine-readable output.
 
 ### What `read` shows
 
@@ -58,7 +58,9 @@ When the view is over budget, `read` shortens older material first. Tool calls a
 
 ### Live sessions
 
-`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), and the OMP mesh (`OMP_DAEMON_DIR`). It doesn't start daemons. Standalone Codex sessions and OMP instances outside the mesh aren't visible. `open` means the session is present but its activity is unknown. OMP doesn't report a separate waiting-for-input state.
+`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), and the OMP mesh (`OMP_DAEMON_DIR`). It doesn't start daemons. Standalone Codex sessions and OMP instances outside the mesh aren't visible.
+
+For Antigravity, `thread live --agent agy` checks which conversations `agy conversations list` reports as open, then uses the saved summary to distinguish running from idle. That summary can lag. `open` means the session is present but its activity is unknown. Neither AGY nor OMP reports a separate waiting-for-input state here.
 
 Use `--agent` to query just one runtime, `--cwd` to select a directory tree, or `--all` to include subagents. `live` and `list --running` report unavailable runtimes on stderr and keep results from the others. Ordinary `list`, `read`, and `meta` still work offline: `running?` means a recent unfinished turn, not confirmed activity.
 
@@ -69,6 +71,7 @@ Use `--agent` to query just one runtime, `--cwd` to select a directory tree, or 
 | Claude Code | `~/.claude/projects/*/<id>.jsonl` (`CLAUDE_CONFIG_DIR`) | Follows the live branch after rewinds; reads the live session registry for status. |
 | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` (`CODEX_HOME`) | `.jsonl` and `.jsonl.zst`; joins paginated history segments; titles, branch and subagent edges come from `state_5.sqlite`, opened read-only. |
 | OMP | `~/.omp/agent/sessions` (`THREAD_OMP_DIR`) | Follows the live branch; tool intents are shown. |
+| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs` | Reads full JSONL transcripts or chunks, falling back to compact logs. History works without the `agy` executable. Conversations without a local transcript are not searchable. |
 
 ## Tests
 

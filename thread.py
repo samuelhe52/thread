@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read any Claude Code, Codex, or OMP session by id.
+"""Read any Claude Code, Codex, OMP, or Antigravity CLI session by id.
 
 `thread read <id>` prints a compact transcript that fits in an agent's context: a header (agent,
 cwd, branch, model, status, files changed, related threads), every user message, the assistant's
@@ -24,6 +24,8 @@ import subprocess
 import sys
 import time
 from collections import Counter, OrderedDict
+from pathlib import Path
+from urllib.parse import unquote
 
 DEFAULT_BUDGET = 20000      # stays under Claude Code's ~30k-character tool-output spill limit
 RUNNING_WINDOW = 15 * 60    # seconds of silence after which an unfinished turn is not "running"
@@ -31,7 +33,7 @@ UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 ID_IN_TEXT = re.compile(r"(?<![0-9a-f])" + UUID + r"(?![0-9a-f])")
 CODEX_FILE = re.compile(r"^rollout-.*?(?P<a>" + UUID + r")(?:_(?P<b>" + UUID + r"))?\.jsonl(?:\.zst)?$")
 OMP_FILE = re.compile(r"_(?P<a>" + UUID + r")\.jsonl$")
-AGENTS = ("claude", "codex", "omp")
+AGENTS = ("claude", "codex", "omp", "agy")
 
 
 class ThreadError(Exception):
@@ -50,6 +52,10 @@ def codex_home():
 
 def omp_home():
     return os.environ.get("THREAD_OMP_DIR") or os.path.expanduser("~/.omp/agent")
+
+
+def _agy_home():
+    return Path.home() / ".gemini" / "antigravity-cli"
 
 
 def short_path(p):
@@ -173,6 +179,11 @@ def index():
         m = OMP_FILE.search(os.path.basename(p))
         if m:
             add("omp", m["a"], m["a"], p)
+    for folder in (_agy_home() / "brain").glob("*"):
+        if re.fullmatch(UUID, folder.name):
+            entry = _agy_entry(folder)
+            if entry:
+                out["agy", entry.id] = entry
     _INDEX = out
     return out
 
@@ -193,6 +204,13 @@ def entry_for_path(path):
         e = Entry("omp", m["a"])
         e.files[m["a"]] = path
         return e
+    if name.endswith(".jsonl"):
+        for folder in Path(path).parents:
+            if folder.name == ".system_generated":
+                entry = _agy_entry(folder.parent)
+                if entry and (path in entry.files.values() or name in ("transcript.jsonl", "transcript_full.jsonl")):
+                    return entry
+                break
     # Sniff the content.
     with open_text(path) as f:
         first = [json.loads(l) for l in (next(f, "") for _ in range(5)) if l.strip().startswith("{")]
@@ -223,7 +241,7 @@ def resolve(ref, agent=None):
         hits = [e for (a, i), e in idx.items() if i == m.group(0) and (not agent or a == agent)]
         if hits:
             return pick_unique(raw, hits)
-        raise ThreadError(f"no Claude, Codex or OMP session has id {m.group(0)}"
+        raise ThreadError(f"no Claude, Codex, OMP or AGY session has id {m.group(0)}"
                           + (f" (searched only {agent})" if agent else "")
                           + "; it may have been deleted, or it belongs to another machine")
     key = ref.lower()
@@ -1099,11 +1117,164 @@ def parse_omp(th, entry):
         th.status_detail = "no session exit recorded; the session may still be open" if open_session else "last turn completed"
 
 
+# ---------------------------------------------------------------- Antigravity CLI
+
+def _agy_entry(folder):
+    logs = folder / ".system_generated" / "logs"
+    for stem in ("transcript_full", "transcript"):
+        path = logs / (stem + ".jsonl")
+        files = [path] if path.is_file() else sorted((logs / "chunks" / stem).glob("*.jsonl"))
+        if files:
+            entry = Entry("agy", folder.name)
+            entry.files = {p.name: str(p) for p in files}
+            return entry
+    return None
+
+
+_AGY_DB = None
+
+
+def _agy_summaries():
+    global _AGY_DB
+    if _AGY_DB is None:
+        _AGY_DB = {}
+        path = _agy_home() / "conversation_summaries.db"
+        try:
+            db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)
+        except sqlite3.Error:
+            return _AGY_DB
+        try:
+            db.row_factory = sqlite3.Row
+            for row in db.execute("SELECT conversation_id, title, preview, workspace_uris, parent_conversation_id, "
+                                  "last_modified_time, status, not_fully_idle, killed FROM conversation_summaries"):
+                info = dict(row)
+                try:
+                    uris = json.loads(row["workspace_uris"] or "[]")
+                except ValueError:
+                    uris = []
+                if isinstance(uris, list):
+                    info["cwd"] = next((unquote(u[7:]) for u in uris if isinstance(u, str) and u.startswith("file:///")), None)
+                _AGY_DB[row["conversation_id"]] = info
+        except sqlite3.Error:
+            pass  # The transcript mirror remains usable without a compatible summary index.
+        finally:
+            db.close()
+    return _AGY_DB
+
+
+def _agy_prompt(content):
+    requests = re.findall(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", content, re.S)
+    return "\n\n".join(requests) if requests else content
+
+
+def _agy_tool(call, cwd, compact):
+    name = call.get("name") or "?"
+    args = call.get("args") or {}
+    if compact:
+        # Compact mirrors JSON-encode each argument separately, sometimes truncating it.
+        for key, value in args.items():
+            if isinstance(value, str):
+                try:
+                    args[key] = json.loads(value)
+                except ValueError:
+                    pass
+    path = args.get("Path") or args.get("TargetFile")
+    item = {"kind": "tool", "name": name, "input": json.dumps(args, ensure_ascii=False), "pending": True}
+    if name == "run_command":
+        item["line"] = "$ " + (args.get("CommandLine") or "")
+    else:
+        item["line"] = f"{name} {path or args.get('query') or args.get('toolSummary') or first_str(args)}".rstrip()
+    if path and name in ("write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"):
+        write = name in ("write_file", "write_to_file")
+        item["files"] = [(os.path.join(cwd or "", path), "write" if write else "edit")]
+        if write:
+            item["diff"] = diff_from_strings("", args.get("Content") or args.get("CodeContent"))
+        else:
+            edits = args.get("Edits") or args.get("ReplacementChunks") or [args]
+            if isinstance(edits, list):
+                item["diff"] = "\n".join(diff_from_strings(e.get("Target", e.get("TargetContent")),
+                                                           e.get("Replacement", e.get("ReplacementContent")))
+                                         for e in edits if isinstance(e, dict))
+    return item
+
+
+def _parse_agy(th, entry):
+    info = peek(entry)
+    th.title, th.cwd = info["title"] or clip1(info["first"], 80), info["cwd"]
+    parent = _agy_summaries().get(th.id, {}).get("parent_conversation_id")
+    if parent:
+        th.related[parent] = "parent"
+    path = Path(next(iter(entry.files.values())))
+    compact = path.name == "transcript.jsonl" or path.parent.name == "transcript"
+    if compact:
+        th.notes.append("Only the compact AGY transcript is available; arguments and output may be truncated.")
+    # AGY logs steps on completion. Repeated indices replace earlier versions.
+    rows = [r for path in entry.files.values() for r in read_rows(path)]
+    if all(isinstance(r.get("step_index"), int) for r in rows):
+        steps = {r["step_index"]: r for r in rows}
+        rows = (steps[k] for k in sorted(steps))
+    pending = {}
+    for pos, r in enumerate(rows):
+        idx = r.get("step_index", pos)
+        kind, status = r.get("type"), r.get("status")
+        ts = parse_ts(r.get("created_at"))
+        th.created = th.created or ts
+        text = r.get("content") or ""
+        media = r.get("media") or []
+        if kind == "USER_INPUT":
+            prompt = _agy_prompt(text)
+            if r.get("source") == "USER_IMPLICIT":
+                th.add(dict(kind="note", ts=ts, text=prompt))
+            else:
+                th.new_turn(ts)
+                th.add(dict(kind="user", ts=ts, text=prompt, images=len(media)))
+        elif kind == "PLANNER_RESPONSE":
+            th.model = r.get("model") or th.model
+            calls = r.get("tool_calls") or []
+            if text:
+                th.add(dict(kind="assistant", ts=ts, text=text, final=not calls))
+            for offset, call in enumerate(calls, 1):
+                item = _agy_tool(call, th.cwd, compact)
+                item["ts"] = ts
+                pending[idx + offset] = th.add(item)
+            if status in ("ERROR", "INVALID", "CANCELED", "INTERRUPTED"):
+                th.add(dict(kind="note", ts=ts, text=r.get("error") or status))
+                th.turns[-1]["status"] = "error" if status in ("ERROR", "INVALID") else "interrupted"
+            elif not calls and status == "DONE" and th.turns:
+                th.turns[-1]["status"] = "completed"
+        elif kind == "ERROR_MESSAGE":
+            th.add(dict(kind="note", ts=ts, text=r.get("error") or text or "AGY error"))
+            th.turns[-1]["status"] = "error"
+        elif kind == "CHECKPOINT":
+            th.compactions += 1
+            th.add(dict(kind="note", ts=ts, text="[context compacted]"))
+        elif r.get("source") == "MODEL" and idx in pending:
+            item = pending.pop(idx)
+            output = re.sub(r"^(?:Step Id: \d+\n)?Created At: [^\n]*\n(?:Completed At: [^\n]*\n)?", "", text)
+            item["output"] = output or r.get("error") or ""
+            item["pending"] = status in ("PENDING", "RUNNING", "WAITING")
+            item["failed"] = status in ("ERROR", "INVALID", "CANCELED", "INTERRUPTED")
+            exit_code = re.match(r"Command exited with code (-?\d+)\.", output)
+            if item["name"] == "run_command" and exit_code:
+                item["exit"] = int(exit_code[1])
+                item["failed"] |= item["exit"] != 0
+            if item["failed"] or item["pending"]:
+                item.pop("files", None)
+                item.pop("diff", None)
+        for attachment in media:
+            add_attachment(th, clip1(attachment.get("uri") or attachment.get("mime_type") or "attachment", 160))
+    for item in pending.values():
+        item.pop("files", None)
+        item.pop("diff", None)
+    th.status = "unknown"
+    th.status_detail = "last turn " + th.turns[-1]["status"] if th.turns else "no turns"
+
+
 # ---------------------------------------------------------------- load
 
 def load(entry):
     th = Thread(entry)
-    {"claude": parse_claude, "codex": parse_codex, "omp": parse_omp}[entry.agent](th, entry)
+    {"claude": parse_claude, "codex": parse_codex, "omp": parse_omp, "agy": _parse_agy}[entry.agent](th, entry)
     for n, t in enumerate(th.turns):
         items = t["items"]
         t["end"] = max([i["ts"] for i in items if i.get("ts")] or [t["ts"] or 0])
@@ -1717,11 +1888,59 @@ def _codex_live(target=None):
             params = {"cursor": page["nextCursor"]}
 
 
+_AGY_LIST_ROW = re.compile(
+    rf"^\s*({UUID})\s+[\d.]+\s*\w+\s+(\d{{4}}-\d\d-\d\d \d\d:\d\d)\s+(active|idle)(?:\s+(.*))?$")
+
+
+def _agy_activity(tid, summary_time, listed_time):
+    # AGY can publish Go's zero time until the first response finishes.
+    if summary_time and not str(summary_time).startswith("0001-"):
+        ts = parse_ts(summary_time)
+        if ts and ts > 0:
+            return ts
+    db = _agy_home() / "conversations" / f"{tid}.db"
+    listed = None if listed_time.startswith("0001-") else parse_ts(listed_time)
+    return max(safe_mtime(db), safe_mtime(str(db) + "-wal"), listed or 0) or None
+
+
+def _agy_live():
+    try:
+        result = subprocess.run(["agy", "conversations", "list", "--limit", "0"], capture_output=True,
+                                text=True, errors="replace", timeout=3)
+    except subprocess.TimeoutExpired:
+        raise ThreadError("agy conversations list timed out") from None
+    if result.returncode:
+        raise ThreadError(clip1(result.stderr, 200) or f"agy exited with {result.returncode}")
+    if result.stdout.strip() == "No saved conversations found.":
+        return
+    count = re.search(r"Saved conversations:\s*(\d+)", result.stdout)
+    matches = [m for line in result.stdout.splitlines() if (m := _AGY_LIST_ROW.match(line))]
+    if not count or len(matches) != int(count[1]):
+        raise ThreadError("unrecognized agy conversations list output")
+    for match in matches:
+        tid, modified, presence, title = match.groups()
+        if presence != "active":
+            continue
+        info = _agy_summaries().get(tid, {})
+        state = info.get("status")
+        status = "open"
+        if not info.get("killed"):
+            if info.get("not_fully_idle") or state in ("CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY"):
+                status = "running"
+            elif state == "CASCADE_RUN_STATUS_IDLE":
+                status = "idle"
+        yield _live_row("agy", tid, status, info.get("title") or title, info.get("cwd"),
+                        _agy_activity(tid, info.get("last_modified_time"), modified),
+                        sub=bool(info.get("parent_conversation_id")))
+
+
 def _live_snapshot(agent, target=None):
     rows = {}
     try:
         if agent == "codex":
             sessions = _codex_live(target)
+        elif agent == "agy":
+            sessions = _agy_live()
         else:
             sessions = _claude_live() if agent == "claude" else _omp_live()
         for row in sessions:
@@ -1778,7 +1997,15 @@ def peek(entry):
         return _PEEK[key]
     info = {"title": None, "cwd": None, "first": None, "sub": False}
     path = entry.path
-    if entry.agent == "codex":
+    if entry.agent == "agy":
+        row = _agy_summaries().get(entry.id, {})
+        info.update(title=row.get("title"), cwd=row.get("cwd"), first=row.get("preview"),
+                    sub=bool(row.get("parent_conversation_id")))
+        if not info["title"] and not info["first"]:
+            head, _ = head_tail(next(iter(entry.files.values())), tail=0)
+            info["first"] = next((_agy_prompt(r.get("content") or "") for r in head
+                                  if r.get("type") == "USER_INPUT" and r.get("source") != "USER_IMPLICIT"), None)
+    elif entry.agent == "codex":
         row = _CODEX_DB.get(entry.id) if _CODEX_DB else None
         if row is None:
             row = codex_db_rows([entry.id]).get(entry.id)
@@ -1835,6 +2062,8 @@ _CODEX_DB = {}
 
 def quick_status(entry):
     """Status for listings without a full parse."""
+    if entry.agent == "agy":
+        return "unknown"
     if entry.agent == "claude":
         return "closed"
     age = time.time() - entry.mtime
@@ -1897,9 +2126,15 @@ def list_rows(limit=15, agent=None, cwd=None, since=None, running=False, include
         st = None
         if limit is not None:  # title resolution needs no runtime connections
             if e.agent not in snapshots:
-                snapshots[e.agent] = _live_snapshot(e.agent)[0]
-            live = snapshots[e.agent].get(e.id)
-            st = live["status"] if live else quick_status(e)
+                snapshots[e.agent] = _live_snapshot(e.agent)
+            snapshot, error = snapshots[e.agent]
+            live = snapshot.get(e.id)
+            if live:
+                st = live["status"]
+            elif e.agent == "agy" and not error:
+                st = "closed"
+            else:
+                st = quick_status(e)
         rows.append({"id": e.id, "agent": e.agent, "lastActivity": e.mtime, "status": st,
                      "title": info.get("title") or clip1(info.get("first") or "", 80) or None,
                      "cwd": info.get("cwd"), "self": e.id == me})
@@ -1914,10 +2149,14 @@ def _load_with_status(a):
     th = load(resolve(a.ref, a.agent))
     if th.agent == "claude":  # parse_claude already consulted the registry
         return th
-    live = _live_snapshot(th.agent, th.id)[0].get(th.id)
+    snapshot, error = _live_snapshot(th.agent, th.id)
+    live = snapshot.get(th.id)
+    if th.agent == "agy" and not error and not live:
+        th.status = "closed"
     if live:
         th.status = live["status"]
-        th.status_detail = "Codex app server" if th.agent == "codex" else f"OMP mesh (pid {live['pid']})"
+        th.status_detail = {"codex": "Codex app server", "omp": f"OMP mesh (pid {live['pid']})",
+                            "agy": "Antigravity CLI"}[th.agent]
         if th.turns and th.turns[-1]["status"] in ("open", "unfinished"):
             if th.status in ("running", "waiting"):
                 th.turns[-1]["status"] = "open" if th.status == "running" else "waiting"
@@ -2134,7 +2373,8 @@ def cmd_find(a):
     scopes = set(a.scope.split(",")) if a.scope else {"user", "assistant"}
     rx = compile_pattern(re.escape(a.text), True)
     results, scanned = [], 0
-    jobs = [([p for p in e.files.values() if safe_mtime(p) >= cutoff] or list(e.files.values()), needles) for e in entries]
+    jobs = [(list(e.files.values()) if e.agent == "agy" else
+             [p for p in e.files.values() if safe_mtime(p) >= cutoff] or list(e.files.values()), needles) for e in entries]
     pool = None
     try:
         if len(jobs) > 8:
@@ -2197,7 +2437,7 @@ def build_parser():
     p = Parser(prog="thread", description=__doc__.strip().split("\n\n")[0],
                formatter_class=argparse.RawDescriptionHelpFormatter,
                epilog="REF is a session id (full or a unique prefix), a codex://threads/<id> link, a transcript\n"
-                      "path, or a thread title. Claude, Codex and OMP stores are all searched.")
+                      "path, or a thread title. Claude, Codex, OMP and AGY stores are all searched.")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=Parser)
 
     def common(s, ref=True):
@@ -2256,7 +2496,7 @@ def build_parser():
     s.add_argument("--all", action="store_true", help="include subagents")
     s.set_defaults(fn=cmd_live)
 
-    s = sub.add_parser("list", help="recent threads across Claude, Codex and OMP")
+    s = sub.add_parser("list", help="recent threads across Claude, Codex, OMP and AGY")
     common(s, ref=False)
     s.add_argument("-n", "--limit", type=int, default=15, help="how many (default 15)")
     s.add_argument("--here", action="store_true", help="only threads whose cwd is this directory or below")

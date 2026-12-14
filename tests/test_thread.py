@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ CODEX_ID = "01a00000-0000-7000-8000-000000000001"
 CODEX_SEG = "01a00000-0000-7000-8000-0000000000aa"
 CODEX_ID2 = "01a00000-0000-7000-8000-000000000002"
 OMP_ID = "01b00000-0000-7000-8000-000000000003"
+AGY_ID = "01c00000-0000-7000-8000-000000000004"
 
 
 def iso(offset):
@@ -141,7 +143,11 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR",
-                                                  "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR")}
+                                                  "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR",
+                                                  "HOME", "PATH")}
+        os.environ["HOME"] = self.tmp
+        os.environ["PATH"] = self.tmp + os.pathsep + os.environ["PATH"]
+        self.agy_listing("No saved conversations found.")
         os.environ.pop("CODEXCTL_SOCK", None)
         os.environ["OMP_DAEMON_DIR"] = os.path.join(self.tmp, "daemon")
         os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")
@@ -163,6 +169,14 @@ class Base(unittest.TestCase):
         thread._INDEX = None
         thread._PEEK.clear()
         thread._CODEX_DB = {}
+        thread._AGY_DB = None
+
+    def agy_listing(self, output):
+        exe = os.path.join(self.tmp, "agy")
+        with open(exe, "w") as f:
+            f.write("#!/bin/sh\n[ \"$*\" = 'conversations list --limit 0' ] || exit 1\n"
+                    "cat <<'LIST'\n" + output + "\nLIST\n")
+        os.chmod(exe, 0o755)
 
     def age(self, path, seconds):
         t = time.time() - seconds
@@ -315,6 +329,105 @@ class LiveTests(Base):
         self.assertIn(CLAUDE_ID2, self.run_cli("live", "--running", "--agent", "claude")[1])
 
 
+class AgyTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, ".gemini", "antigravity-cli")
+        self.logs = os.path.join(self.root, "brain", AGY_ID, ".system_generated", "logs")
+        os.makedirs(self.logs)
+
+    def summary(self):
+        db = sqlite3.connect(os.path.join(self.root, "conversation_summaries.db"))
+        try:
+            db.execute("""CREATE TABLE conversation_summaries (conversation_id, title, preview, workspace_uris,
+                       parent_conversation_id, last_modified_time, status, not_fully_idle, killed)""")
+            db.execute("INSERT INTO conversation_summaries VALUES (?, ?, '', ?, '', ?, ?, 0, 0)",
+                       (AGY_ID, "Build fixes", '["file:///work/my%20project"]', iso(1), "CASCADE_RUN_STATUS_RUNNING"))
+            db.commit()
+        finally:
+            db.close()
+
+    def test_history_and_out_of_order_tool_results(self):
+        self.summary()
+        path = os.path.join(self.logs, "transcript_full.jsonl")
+        write_jsonl(path, [
+            dict(step_index=0, type="USER_INPUT", created_at=iso(0), media=[dict(uri="shot.png")],
+                 content="<USER_REQUEST>Fix build</USER_REQUEST>injected context"),
+            dict(step_index=1, type="PLANNER_RESPONSE", created_at=iso(1), model="Gemini", thinking="hidden",
+                 tool_calls=[dict(name="edit_file", args=dict(Path="main.py", Target="before", Replacement="after")),
+                             dict(name="run_command", args=dict(CommandLine="make")),
+                             dict(name="write_file", args=dict(Path="failed.py", Content="no"))]),
+            dict(step_index=3, type="GENERIC", source="MODEL", status="DONE",
+                 content="Created At: now\nCommand exited with code 2.\n\nCommand output:\nBUILD_FAILED"),
+            dict(step_index=4, type="GENERIC", source="MODEL", status="ERROR", error="denied"),
+            dict(step_index=2, type="GENERIC", source="MODEL", status="DONE", content="edited"),
+            dict(step_index=5, type="PLANNER_RESPONSE", status="DONE", content="superseded"),
+            dict(step_index=5, type="PLANNER_RESPONSE", status="DONE", created_at=iso(5), content="Try again"),
+        ])
+        write_jsonl(os.path.join(self.logs, "transcript.jsonl"), [dict(type="USER_INPUT", content="compact")])
+        code, out, err = self.run_cli("read", AGY_ID[:8], "--outputs")
+        self.assertEqual((code, err), (0, ""))
+        for text in ("Fix build", "Try again", "shot.png", "exit 2", "BUILD_FAILED", "Gemini"):
+            self.assertIn(text, out)
+        for text in ("hidden", "superseded", "injected context", "compact"):
+            self.assertNotIn(text, out)
+        self.assertEqual(thread.resolve(path).id, AGY_ID)
+        self.assertEqual(thread.resolve("Build fixes").id, AGY_ID)
+        self.assertIn(AGY_ID, self.run_cli("list", "--cwd", "/work/my project")[1])
+        changes = json.loads(self.run_cli("changes", AGY_ID, "--json", "--diff")[1])
+        self.assertEqual([f["path"] for f in changes["files"]], ["/work/my project/main.py"])
+        self.assertEqual(changes["files"][0]["changes"][0]["diff"], "-before\n+after")
+        self.assertIn("BUILD_FAILED", self.run_cli("grep", AGY_ID, "BUILD_FAILED", "--in", "outputs")[1])
+        self.assertIn(AGY_ID, self.run_cli("find", "Try again", "--agent", "agy")[1])
+
+    def test_chunks_and_compact_without_summary(self):
+        path = os.path.join(self.logs, "chunks", "transcript", "001.jsonl")
+        write_jsonl(path, [dict(step_index=0, type="USER_INPUT", content="original prompt", created_at=iso(1))])
+        self.age(path, 86400 * 5)
+        write_jsonl(path.replace("001.jsonl", "002.jsonl"), [
+            dict(step_index=1, type="PLANNER_RESPONSE", tool_calls=[
+                dict(name="write_file", args={"Path": '"new.py"', "Content": '"pass"'})]),
+            dict(step_index=2, type="GENERIC", source="MODEL", status="DONE", content="written"),
+            dict(step_index=3, type="ERROR_MESSAGE", error="quota exceeded")])
+        self.assertIn(AGY_ID, self.run_cli("find", "original prompt", "--since", "1d")[1])
+        self.assertIn("+pass", self.run_cli("changes", path, "--diff")[1])
+        out = self.run_cli("read", AGY_ID)[1]
+        self.assertIn("quota exceeded", out)
+        self.assertIn("truncated", out)
+
+    def test_first_turn_zero_time_does_not_hide_running_session(self):
+        self.summary()
+        with sqlite3.connect(os.path.join(self.root, "conversation_summaries.db")) as db:
+            db.execute("UPDATE conversation_summaries SET last_modified_time='0001-01-01 00:00:00+00:00'")
+        db.close()
+        self.agy_listing(f"Saved conversations: 1\n{AGY_ID}  1 MB  2026-11-20 14:30  active  First turn")
+        rows = json.loads(self.run_cli("live", "--agent", "agy", "--json")[1])
+        self.assertEqual(rows[0]["lastActivity"], thread.iso(thread.parse_ts("2026-11-20 14:30")))
+        os.makedirs(os.path.join(self.root, "conversations"))
+        wal = os.path.join(self.root, "conversations", AGY_ID + ".db-wal")
+        with open(wal, "wb"):
+            pass
+        self.agy_listing(f"Saved conversations: 1\n{AGY_ID}  1 MB  0001-01-01 00:00  active  First turn")
+        rows = json.loads(self.run_cli("list", "--agent", "agy", "--running", "--since", "1h", "--json")[1])
+        self.assertEqual(rows[0]["lastActivity"], thread.iso(os.path.getmtime(wal)))
+
+    def test_presence_gates_saved_activity(self):
+        self.summary()
+        write_jsonl(os.path.join(self.logs, "transcript_full.jsonl"),
+                    [dict(type="USER_INPUT", content="question", created_at=iso(0))])
+        self.assertEqual(json.loads(self.run_cli("meta", AGY_ID, "--json")[1])["status"], "closed")
+        self.agy_listing(f"Saved conversations: 2 (total 1.2 MB)\n"
+                         f"{AGY_ID}  1.1 MB  2026-11-20 14:30  active  Build fixes\n"
+                         f"{CLAUDE_ID}  100 KB  2026-11-20 14:30  active  No summary")
+        live = json.loads(self.run_cli("live", "--agent", "agy", "--json")[1])
+        self.assertEqual({r["id"]: r["status"] for r in live}, {AGY_ID: "running", CLAUDE_ID: "open"})
+        self.assertEqual(json.loads(self.run_cli("read", AGY_ID, "--json")[1])["status"], "running")
+        self.assertIn(AGY_ID, self.run_cli("list", "--running", "--agent", "agy")[1])
+        self.agy_listing("Saved conversations: 1\nunexpected format")
+        self.assertIn("unavailable", self.run_cli("live", "--agent", "agy")[2])
+        self.assertEqual(json.loads(self.run_cli("meta", AGY_ID, "--json")[1])["status"], "unknown")
+
+
 class ClaudeTests(Base):
     def test_rewind_dropped_parallel_tools_kept(self):
         self.claude()
@@ -445,7 +558,7 @@ class ResolveTests(Base):
     def test_unknown_id(self):
         code, _, err = self.run_cli("read", "99999999-2222-4333-8444-555555555555")
         self.assertEqual(code, 1)
-        self.assertIn("no Claude, Codex or OMP session has id", err)
+        self.assertIn("no Claude, Codex, OMP or AGY session has id", err)
 
     def test_id_inside_pasted_text_and_title(self):
         self.claude()

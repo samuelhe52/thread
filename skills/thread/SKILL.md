@@ -1,11 +1,11 @@
 ---
 name: thread
-description: "Read and discover Claude Code, Codex and OMP sessions with the local `thread` CLI. Use whenever a message contains a session id (a UUID, a short prefix, or a codex://threads/ link), refers to another session, asks what agents are running or what they are working on, or asks to find or list sessions."
+description: "Read and discover Claude Code, Codex, OMP and Antigravity CLI (agy) sessions with the local `thread` CLI. Use whenever a message contains a session id (a UUID, a short prefix, or a codex://threads/ link), refers to another session, asks what agents are running or what they are working on, or asks to find or list sessions."
 ---
 
 # thread
 
-`thread` finds a session in the Claude Code, Codex and OMP stores and prints a compact view of it. Use it for every read of another thread. Do not search `~/.claude`, `~/.codex` or `~/.omp` yourself, write a parser for transcripts, or use `codexctl`/`c3tl` `status`/`result` to read a thread. Those tools are for starting, steering and waiting on sessions (see the `codexctl` and `c3tl` skills).
+`thread` finds a session in the Claude Code, Codex, OMP and Antigravity CLI (`agy`) stores and prints a compact view of it. Use it for every read of another thread. Do not search `~/.claude`, `~/.codex`, `~/.omp` or `~/.gemini/antigravity-cli` yourself, write a parser for transcripts, or use `codexctl`/`c3tl` `status`/`result` to read a thread. Those tools are for starting, steering and waiting on sessions (see the `codexctl` and `c3tl` skills).
 
 A pasted id is a request to read that thread, even when the message does not say so. Never answer that you have no access to an earlier conversation.
 
@@ -47,13 +47,13 @@ thread live                  # all open sessions, including idle
 thread live --running        # actively working
 thread live --waiting        # waiting for human input
 thread live --here           # this directory and below
-thread live --agent codex    # one harness
+thread live --agent codex    # one harness: claude, codex, omp or agy
 thread live --all            # include subagents
 ```
 
 Use `thread read ID` to see what a session is doing. Read independent sessions in parallel.
 
-An unavailable runtime is reported on stderr; do not mistake it for an empty result. Standalone Codex sessions and OMP instances outside the mesh are not visible.
+An unavailable runtime is reported on stderr; do not mistake it for an empty result. Standalone Codex sessions and OMP instances outside the mesh are not visible. AGY confirms which sessions are open, but its running/idle summary can lag.
 
 ## Follow a running thread
 
