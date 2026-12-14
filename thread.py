@@ -678,8 +678,9 @@ def claude_status(th, path):
         elif s == "waiting":
             th.status, th.status_detail = "waiting", f"{kind} session is waiting on a person"
         else:
-            th.status, th.status_detail = "idle", f"{kind} session is open (pid {reg.get('pid')})"
-        if last and last["status"] == "open" and s != "busy":
+            th.status = "idle" if s == "idle" else "open"
+            th.status_detail = f"{kind} session is open (pid {reg.get('pid')})"
+        if last and last["status"] == "open" and s in ("idle", "waiting"):
             last["status"] = "completed" if s == "idle" else "waiting"
         th.title = th.title or reg.get("name")
         return
@@ -961,12 +962,12 @@ def parse_codex(th, entry):
         th.related.setdefault(cid, relation)
     if db.get("archived"):
         th.notes.append("archived in Codex")
-    # Status: files only. A turn without task_complete is running if the rollout changed recently.
+    # Transcript estimate; read and meta prefer a live runtime snapshot.
     age = time.time() - entry.mtime
     last = th.turns[-1] if th.turns else None
     if last and last["status"] == "open":
         if age < RUNNING_WINDOW:
-            th.status, th.status_detail = "running", f"turn in progress (rollout updated {ago(entry.mtime)})"
+            th.status, th.status_detail = "running?", f"unfinished turn (rollout updated {ago(entry.mtime)})"
         else:
             last["status"] = "unfinished"
             th.status, th.status_detail = "stalled?", ("last turn never completed and the rollout has been quiet since "
@@ -1089,7 +1090,7 @@ def parse_omp(th, entry):
         if last and last["status"] == "open":
             last["status"] = "interrupted"
     elif last and last["status"] == "open" and age < RUNNING_WINDOW:
-        th.status, th.status_detail = "running", f"turn in progress (updated {ago(safe_mtime(path))})"
+        th.status, th.status_detail = "running?", f"unfinished turn (updated {ago(safe_mtime(path))})"
     elif last and last["status"] == "open":
         last["status"] = "unfinished"
         th.status, th.status_detail = "stalled?", "last turn never finished and no session exit was recorded"
@@ -1685,7 +1686,7 @@ class _CodexSocket:
                 return msg["result"]
 
 
-def _codex_live():
+def _codex_live(target=None):
     path = os.environ.get("CODEXCTL_SOCK") or os.path.join(codex_home(), "app-server-control", "app-server-control.sock")
     with socket.socket(socket.AF_UNIX) as sock, sock.makefile("rb") as stream:
         sock.settimeout(1)
@@ -1695,6 +1696,8 @@ def _codex_live():
         while True:
             page = client.call("thread/loaded/list", params)
             for tid in page["data"]:
+                if target and tid != target:
+                    continue
                 th = client.call("thread/read", {"threadId": tid, "includeTurns": False})["thread"]
                 state = th["status"]
                 status = state["type"]
@@ -1707,42 +1710,52 @@ def _codex_live():
                 sub = isinstance(source, dict) and "subAgent" in source
                 yield _live_row("codex", tid, status, th.get("name") or th.get("preview"),
                                 th.get("cwd"), th.get("updatedAt"), sub=sub)
+                if target:
+                    return
             if not page.get("nextCursor"):
                 return
             params = {"cursor": page["nextCursor"]}
 
 
-_PROVIDERS = {"claude": _claude_live, "codex": _codex_live, "omp": _omp_live}
-
-
-def _live_snapshot(agent):
+def _live_snapshot(agent, target=None):
     rows = {}
     try:
-        for row in _PROVIDERS[agent]():
+        if agent == "codex":
+            sessions = _codex_live(target)
+        else:
+            sessions = _claude_live() if agent == "claude" else _omp_live()
+        for row in sessions:
             rows[row["id"]] = row
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ThreadError, http.client.HTTPException) as e:
         return rows, str(e)
     return rows, None
 
 
-def cmd_live(a):
-    cwd = os.getcwd() if a.here else a.cwd
+def _live_rows(agent, cwd, include_sub, statuses=None, cutoff=None):
     if cwd:
         cwd = os.path.realpath(os.path.expanduser(cwd))
     rows = []
-    for agent in (a.agent,) if a.agent else AGENTS:
-        snapshot, error = _live_snapshot(agent)
+    for name in (agent,) if agent else AGENTS:
+        snapshot, error = _live_snapshot(name)
         if error:
-            print(f"thread: {agent} live discovery unavailable: {error}", file=sys.stderr)
+            print(f"thread: {name} live discovery unavailable: {error}", file=sys.stderr)
         for row in snapshot.values():
-            if row["sub"] and not a.all:
+            if row["sub"] and not include_sub:
                 continue
-            if a.running and row["status"] != "running" or a.waiting and row["status"] != "waiting":
+            if statuses and row["status"] not in statuses:
+                continue
+            if cutoff and (row["lastActivity"] or 0) < cutoff:
                 continue
             if cwd and (not row["cwd"] or os.path.commonpath([cwd, os.path.realpath(row["cwd"])]) != cwd):
                 continue
             rows.append(row)
     rows.sort(key=lambda r: r["lastActivity"] or 0, reverse=True)
+    return rows
+
+
+def cmd_live(a):
+    statuses = {"running"} if a.running else {"waiting"} if a.waiting else None
+    rows = _live_rows(a.agent, os.getcwd() if a.here else a.cwd, a.all, statuses)
     if a.json:
         emit_json([dict(r, lastActivity=iso(r["lastActivity"])) for r in rows])
     elif not rows:
@@ -1823,9 +1836,6 @@ _CODEX_DB = {}
 def quick_status(entry):
     """Status for listings without a full parse."""
     if entry.agent == "claude":
-        reg = claude_registry_cached().get(entry.id)
-        if reg:
-            return {"busy": "running", "waiting": "waiting"}.get(reg.get("status"), "idle")
         return "closed"
     age = time.time() - entry.mtime
     path = entry.path
@@ -1845,7 +1855,7 @@ def quick_status(entry):
             if pt in ("task_complete", "turn_aborted"):
                 return "idle"
             if pt == "task_started":
-                return "running" if age < RUNNING_WINDOW else "stalled?"
+                return "running?" if age < RUNNING_WINDOW else "stalled?"
         return "idle"
     for r in reversed(tail):
         if r.get("type") == "custom" and r.get("customType") == "session_exit":
@@ -1854,24 +1864,17 @@ def quick_status(entry):
             m = r.get("message") or {}
             if m.get("role") == "assistant" and m.get("stopReason") not in (None, "toolUse"):
                 return "idle"
-            return "running" if age < RUNNING_WINDOW else "stalled?"
+            return "running?" if age < RUNNING_WINDOW else "stalled?"
     return "idle"
-
-
-_REG = None
-
-
-def claude_registry_cached():
-    global _REG
-    if _REG is None:
-        _REG = claude_registry()
-    return _REG
 
 
 def list_rows(limit=15, agent=None, cwd=None, since=None, running=False, include_sub=False):
     global _CODEX_DB
+    cutoff = time.time() - since if since is not None else None
+    if running:
+        return _live_rows(agent, cwd, include_sub, {"running", "waiting"}, cutoff)[:limit]
+    snapshots = {}
     entries = [e for (a, _), e in index().items() if not agent or a == agent]
-    cutoff = time.time() - since if since else None
     if cutoff:
         entries = [e for e in entries if e.mtime >= cutoff]
     entries.sort(key=lambda e: -e.mtime)
@@ -1891,9 +1894,12 @@ def list_rows(limit=15, agent=None, cwd=None, since=None, running=False, include
             rc = os.path.realpath(c)
             if not (rc == want_cwd or rc.startswith(want_cwd + os.sep)):
                 continue
-        st = quick_status(e) if (limit is not None or running) else None
-        if running and st not in ("running", "waiting"):
-            continue
+        st = None
+        if limit is not None:  # title resolution needs no runtime connections
+            if e.agent not in snapshots:
+                snapshots[e.agent] = _live_snapshot(e.agent)[0]
+            live = snapshots[e.agent].get(e.id)
+            st = live["status"] if live else quick_status(e)
         rows.append({"id": e.id, "agent": e.agent, "lastActivity": e.mtime, "status": st,
                      "title": info.get("title") or clip1(info.get("first") or "", 80) or None,
                      "cwd": info.get("cwd"), "self": e.id == me})
@@ -1904,8 +1910,24 @@ def list_rows(limit=15, agent=None, cwd=None, since=None, running=False, include
 
 # ---------------------------------------------------------------- commands
 
-def cmd_read(a):
+def _load_with_status(a):
     th = load(resolve(a.ref, a.agent))
+    if th.agent == "claude":  # parse_claude already consulted the registry
+        return th
+    live = _live_snapshot(th.agent, th.id)[0].get(th.id)
+    if live:
+        th.status = live["status"]
+        th.status_detail = "Codex app server" if th.agent == "codex" else f"OMP mesh (pid {live['pid']})"
+        if th.turns and th.turns[-1]["status"] in ("open", "unfinished"):
+            if th.status in ("running", "waiting"):
+                th.turns[-1]["status"] = "open" if th.status == "running" else "waiting"
+            elif th.status == "idle":
+                th.turns[-1]["status"] = "unfinished"
+    return th
+
+
+def cmd_read(a):
+    th = _load_with_status(a)
     if a.json:
         turns = select_turns(th, a)
         emit_json(thread_json(th, turns, full_items=a.outputs or a.full))
@@ -1914,7 +1936,7 @@ def cmd_read(a):
 
 
 def cmd_meta(a):
-    th = load(resolve(a.ref, a.agent))
+    th = _load_with_status(a)
     if a.json:
         d = thread_json(th)
         d["turns"] = [{"index": t["index"], "ts": iso(t["ts"]), "status": t["status"],
@@ -2240,8 +2262,8 @@ def build_parser():
     s.add_argument("--here", action="store_true", help="only threads whose cwd is this directory or below")
     s.add_argument("--cwd", help="only threads whose cwd is this directory or below")
     s.add_argument("--since", help="only threads active since: 2h, 3d, or an ISO time")
-    s.add_argument("--running", action="store_true", help="only threads that look busy or waiting on a person")
-    s.add_argument("--all", action="store_true", help="include Codex subagent threads")
+    s.add_argument("--running", action="store_true", help="live threads working or waiting on a person")
+    s.add_argument("--all", action="store_true", help="include subagent threads")
     s.set_defaults(fn=cmd_list)
 
     s = sub.add_parser("find", help="find threads whose messages mention some text")

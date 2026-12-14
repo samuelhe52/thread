@@ -162,7 +162,6 @@ class Base(unittest.TestCase):
     def reset(self):
         thread._INDEX = None
         thread._PEEK.clear()
-        thread._REG = None
         thread._CODEX_DB = {}
 
     def age(self, path, seconds):
@@ -250,6 +249,11 @@ class LiveTests(Base):
 
         rows = self.with_server(os.path.join(root, "daemon.sock"), serve, "live", "--agent", "omp")
         self.assertEqual({r["id"]: r["cwd"] for r in rows}, {OMP_ID: "/work", "other": "/moved"})
+        for command in ("read", "meta"):
+            sock = os.path.join(root, "daemon.sock")
+            os.unlink(sock)
+            result = self.with_server(sock, serve, command, OMP_ID)
+            self.assertEqual(result["status"], "idle")
 
     def test_codex_pages_and_approval(self):
         path = os.environ["CODEXCTL_SOCK"] = os.path.join(self.tmp, "codex.sock")
@@ -288,6 +292,13 @@ class LiveTests(Base):
 
         rows = self.with_server(path, serve, "live", "--agent", "codex")
         self.assertEqual({r["id"]: r["status"] for r in rows}, {CODEX_ID: "waiting", CODEX_ID2: "running"})
+        self.codex()
+        os.unlink(path)
+        rows = self.with_server(path, serve, "list", "--running", "--agent", "codex")
+        self.assertEqual({r["id"] for r in rows}, {CODEX_ID, CODEX_ID2})
+        os.unlink(path)
+        rows = self.with_server(path, serve, "list", "--agent", "codex")
+        self.assertEqual(rows[0]["status"], "waiting")
 
     def test_registry_without_transcript_and_missing_daemons(self):
         root = os.path.join(self.tmp, "claude", "sessions")
@@ -378,8 +389,9 @@ class CodexTests(Base):
     def test_running_turn(self):
         self.codex(running=True)
         th = thread.load(thread.resolve(CODEX_ID))
-        self.assertEqual(th.status, "running")
+        self.assertEqual(th.status, "running?")
         self.assertEqual(th.turns[-1]["status"], "open")
+        self.assertEqual(json.loads(self.run_cli("list", "--running", "--agent", "codex", "--json")[1]), [])
 
     def test_codex_link_and_segment_path(self):
         p = self.codex()

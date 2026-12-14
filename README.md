@@ -39,7 +39,10 @@ thread read 019ae7c2 --since 2026-12-06T10:02:11Z   # only what happened after a
 thread meta 019ae7c2                      # header plus one line per turn
 thread grep 019ae7c2 'pytest|FAILED'      # search messages, tool calls, outputs and diffs
 thread changes 019ae7c2 --diff            # files changed through file tools, with diffs
-thread list --running                     # recent threads in all three stores
+thread live                               # open sessions, including idle ones
+thread live --running --here              # working in this directory or below
+thread live --waiting --json              # waiting for a person
+thread list --running                     # working or waiting, most recent 15
 thread find 'reward hacking' --since 7d   # which thread talked about this?
 ```
 
@@ -52,6 +55,12 @@ thread find 'reward hacking' --since 7d   # which thread talked about this?
 - **Footer:** what was trimmed and the commands that read it back, plus a `--since` command for picking up new activity later.
 
 When the view is over budget, `read` shortens older material first. Tool calls are summarized, then intermediate messages are shortened, and old turns are omitted only as a last resort, with a pointer to `--turns`. The newest two turns stay intact unless they alone exceed the budget. In that case the middle of the turn is skipped, and the prompt, the first and last steps, and the final reply are kept.
+
+### Live sessions
+
+`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), and the OMP mesh (`OMP_DAEMON_DIR`). It doesn't start daemons. Standalone Codex sessions and OMP instances outside the mesh aren't visible. `open` means the session is present but its activity is unknown. OMP doesn't report a separate waiting-for-input state.
+
+Use `--agent` to query just one runtime, `--cwd` to select a directory tree, or `--all` to include subagents. `live` and `list --running` report unavailable runtimes on stderr and keep results from the others. Ordinary `list`, `read`, and `meta` still work offline: `running?` means a recent unfinished turn, not confirmed activity.
 
 ### Stores
 
