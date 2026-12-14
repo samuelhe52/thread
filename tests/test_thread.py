@@ -1,12 +1,16 @@
+import base64
+import hashlib
 import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 
 import importlib.util
@@ -136,7 +140,10 @@ def omp_rows():
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR", "CLAUDE_CODE_SESSION_ID")}
+        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR",
+                                                  "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR")}
+        os.environ.pop("CODEXCTL_SOCK", None)
+        os.environ["OMP_DAEMON_DIR"] = os.path.join(self.tmp, "daemon")
         os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")
         os.environ["CODEX_HOME"] = os.path.join(self.tmp, "codex")
         os.environ["THREAD_OMP_DIR"] = os.path.join(self.tmp, "omp")
@@ -201,6 +208,100 @@ class Base(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = thread.main(list(argv))
         return code, out.getvalue(), err.getvalue()
+
+
+class LiveTests(Base):
+    def with_server(self, path, serve, *args):
+        def accept():
+            conn, _ = listener.accept()
+            with conn, conn.makefile("rwb", buffering=0) as stream:
+                conn.settimeout(2)
+                serve(stream)
+
+        with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(1) as pool:
+            listener.settimeout(2)
+            listener.bind(path)
+            listener.listen()
+            future = pool.submit(accept)
+            code, out, err = self.run_cli(*args, "--json")
+            future.result()
+            self.assertEqual((code, err), (0, ""))
+            return json.loads(out)
+
+    def test_omp_existing_room_legacy_and_current_peers(self):
+        root = os.environ["OMP_DAEMON_DIR"]
+        os.mkdir(root)
+        with open(os.path.join(root, "token"), "w") as f:
+            f.write("synthetic")
+        path = self.omp()
+
+        def serve(f):
+            self.assertEqual(json.loads(f.readline())["token"], "synthetic")
+            f.write(b'{"v":1,"caps":{"agents":3}}\n')
+            self.assertEqual(json.loads(f.readline())["op"], "list")
+            f.write(b'{"id":"1","ok":true,"result":{"units":[{"id":"room-id"}]}}\n')
+            attach = json.loads(f.readline())
+            self.assertEqual((attach["op"], attach["unit"]), ("attach", "room-id"))
+            peers = [dict(pid=10, sessionFile=path, status="idle", project="/work"),
+                     dict(pid=11, sessionId="other", status="running", cwd="/moved", project="/work")]
+            f.write(b'{"id":"2","ok":true,"result":{}}\n' +
+                    json.dumps(dict(t="roster", peers=peers)).encode() + b"\n")
+            self.assertEqual(f.read(1), b"")
+
+        rows = self.with_server(os.path.join(root, "daemon.sock"), serve, "live", "--agent", "omp")
+        self.assertEqual({r["id"]: r["cwd"] for r in rows}, {OMP_ID: "/work", "other": "/moved"})
+
+    def test_codex_pages_and_approval(self):
+        path = os.environ["CODEXCTL_SOCK"] = os.path.join(self.tmp, "codex.sock")
+
+        def serve(f):
+            headers = {}
+            while line := f.readline().strip():
+                if b": " in line:
+                    key, val = line.split(b": ", 1)
+                    headers[key] = val
+            digest = hashlib.sha1(headers[b"Sec-WebSocket-Key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()
+            f.write(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + base64.b64encode(digest) + b"\r\n\r\n")
+
+            def recv():
+                _, size = f.read(2)
+                size &= 127
+                if size == 126:
+                    size = int.from_bytes(f.read(2), "big")
+                mask = f.read(4)
+                return json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(f.read(size))))
+
+            def reply(req, result):
+                data = json.dumps(dict(id=req["id"], result=result)).encode()
+                length = bytes([len(data)]) if len(data) < 126 else b"\x7e" + len(data).to_bytes(2, "big")
+                f.write(b"\x81" + length + data)
+
+            reply(recv(), {})
+            self.assertEqual(recv()["method"], "initialized")
+            for tid, cursor, flags in [(CODEX_ID, None, ["waitingOnApproval"]), (CODEX_ID2, "page2", [])]:
+                req = recv()
+                self.assertEqual(req["params"].get("cursor"), cursor)
+                reply(req, dict(data=[tid], nextCursor=None if cursor else "page2"))
+                req = recv()
+                self.assertEqual(req["params"]["threadId"], tid)
+                reply(req, dict(thread=dict(id=tid, status=dict(type="active", activeFlags=flags))))
+
+        rows = self.with_server(path, serve, "live", "--agent", "codex")
+        self.assertEqual({r["id"]: r["status"] for r in rows}, {CODEX_ID: "waiting", CODEX_ID2: "running"})
+
+    def test_registry_without_transcript_and_missing_daemons(self):
+        root = os.path.join(self.tmp, "claude", "sessions")
+        os.makedirs(root)
+        for sid, status in [(CLAUDE_ID, "waiting"), (CLAUDE_ID2, "busy")]:
+            with open(os.path.join(root, sid + ".json"), "w") as f:
+                json.dump(dict(pid=os.getpid(), sessionId=sid, status=status, cwd="/work/project"), f)
+        code, out, err = self.run_cli("live", "--waiting", "--json", "--cwd", "/work")
+        self.assertEqual(code, 0)
+        self.assertEqual([r["id"] for r in json.loads(out)], [CLAUDE_ID])
+        self.assertIn("codex live discovery unavailable", err)
+        self.assertIn("omp live discovery unavailable", err)
+        self.assertEqual(self.run_cli("live", "--agent", "claude", "--cwd", "/work/pro", "--json")[1].strip(), "[]")
+        self.assertIn(CLAUDE_ID2, self.run_cli("live", "--running", "--agent", "claude")[1])
 
 
 class ClaudeTests(Base):

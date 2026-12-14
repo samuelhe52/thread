@@ -9,12 +9,16 @@ view leaves out. Reads the session files directly; needs no daemon. Standard lib
 """
 
 import argparse
+import base64
 import datetime as dt
 import glob
+import hashlib
+import http.client
 import io
 import json
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -647,7 +651,9 @@ def claude_registry():
             with open(p) as f:
                 d = json.load(f)
             pid = int(d.get("pid") or os.path.basename(p)[:-5])
-        except (OSError, ValueError):
+            if pid <= 0:
+                continue
+        except (OSError, ValueError, TypeError, AttributeError):
             continue
         try:
             os.kill(pid, 0)
@@ -656,6 +662,7 @@ def claude_registry():
         except PermissionError:
             pass
         if d.get("sessionId"):
+            d["pid"] = pid
             out[d["sessionId"]] = d
     return out
 
@@ -1562,6 +1569,190 @@ def emit_json(obj):
     print(json.dumps(obj, ensure_ascii=False, indent=1))
 
 
+# ---------------------------------------------------------------- live runtimes
+
+def _live_row(agent, tid, status, title, cwd, updated, pid=None, sub=False):
+    return {"agent": agent, "id": tid, "status": status, "title": title, "cwd": cwd,
+            "lastActivity": parse_ts(updated), "pid": pid, "sub": sub,
+            "self": agent == "claude" and tid == os.environ.get("CLAUDE_CODE_SESSION_ID")}
+
+
+def _claude_live():
+    for tid, reg in claude_registry().items():
+        status = {"busy": "running", "waiting": "waiting", "idle": "idle"}.get(reg.get("status"), "open")
+        yield _live_row("claude", tid, status, reg.get("name"), reg.get("cwd"),
+                        reg.get("lastActivity") or reg.get("startedAt"), reg["pid"])
+
+
+def _omp_live():
+    root = os.environ.get("OMP_DAEMON_DIR") or os.path.expanduser("~/.omp/run/daemon")
+    with open(os.path.join(root, "token")) as f:
+        token = f.read().strip()
+    with socket.socket(socket.AF_UNIX) as sock, sock.makefile("rb") as stream:
+        sock.settimeout(1)
+        sock.connect(os.path.join(root, "daemon.sock"))
+
+        def request(message):
+            sock.sendall(json.dumps(message).encode() + b"\n")
+            reply = json.loads(stream.readline())
+            if "error" in reply:
+                raise ThreadError(reply["error"])
+            return reply
+
+        hello = request({"v": 1, "token": token, "client": {"pid": os.getpid(), "build": "thread", "exe": []}})
+        if hello["v"] != 1 or hello["caps"].get("agents") != 3:
+            raise ThreadError("unsupported daemon or agents protocol")
+        units = request({"id": "1", "op": "list", "kind": "agents"})["result"]["units"]
+        if not units:
+            return
+        # Attach to the existing global room. Never open a unit or advertise a peer.
+        request({"id": "2", "op": "attach", "unit": units[0]["id"]})
+        roster = json.loads(stream.readline())
+        if roster["t"] != "roster":
+            raise ThreadError("expected an OMP roster")
+    for peer in roster["peers"]:
+        match = OMP_FILE.search(peer.get("sessionFile") or "")
+        tid = peer.get("sessionId") or (match and match["a"])
+        cwd = peer.get("cwd") or peer.get("project")
+        if tid:
+            yield _live_row("omp", tid, peer["status"], peer.get("title"), cwd,
+                            peer.get("lastActivity"), peer["pid"])
+        for child in peer.get("agents", []):
+            match = OMP_FILE.search(child["sessionFile"])
+            if match and child["status"] in ("running", "idle", "parked"):
+                yield _live_row("omp", match["a"], child["status"], child["id"], cwd,
+                                safe_mtime(child["sessionFile"]), peer["pid"], True)
+
+
+class _CodexSocket:
+    """Read-only JSON-RPC client for the shared app-server's Unix WebSocket."""
+
+    def __init__(self, sock, stream):
+        self.sock, self.stream = sock, stream
+        self.seq = 0
+        key = base64.b64encode(os.urandom(16))
+        sock.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+                     b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n")
+        if stream.readline(4096).split()[1:2] != [b"101"]:
+            raise ThreadError("WebSocket upgrade failed")
+        headers = http.client.parse_headers(stream)
+        digest = hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()
+        if headers.get("Sec-WebSocket-Accept") != base64.b64encode(digest).decode():
+            raise ThreadError("invalid WebSocket handshake")
+        self.call("initialize", {"clientInfo": {"name": "thread", "version": "1"}})
+        self.send(1, b'{"method":"initialized"}')
+
+    def send(self, opcode, data):
+        mask = os.urandom(4)
+        n = len(data)
+        size = bytes([128 | n]) if n < 126 else b"\xfe" + n.to_bytes(2, "big")
+        self.sock.sendall(bytes([128 | opcode]) + size + mask +
+                          bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def read(self, n):
+        data = self.stream.read(n)
+        if len(data) != n:
+            raise ThreadError("Codex disconnected")
+        return data
+
+    def receive(self):
+        data = bytearray()
+        while True:
+            first, n = self.read(2)
+            op = first & 15
+            if n >= 128 or op not in (0, 1, 9, 10):
+                raise ThreadError("unexpected WebSocket frame or disconnect")
+            if n >= 126:
+                n = int.from_bytes(self.read(2 if n == 126 else 8), "big")
+            if len(data) + n > 16 * 1024 * 1024:
+                raise ThreadError("oversized Codex message")
+            chunk = self.read(n)
+            if op == 9:
+                self.send(10, chunk)
+            elif op != 10:
+                data.extend(chunk)
+                if first & 128:
+                    return json.loads(data)
+
+    def call(self, method, params):
+        self.seq += 1
+        self.send(1, json.dumps({"id": self.seq, "method": method, "params": params}).encode())
+        while True:
+            msg = self.receive()
+            if msg.get("id") == self.seq and "method" not in msg:
+                if "error" in msg:
+                    raise ThreadError(f"{method}: {msg['error']['message']}")
+                return msg["result"]
+
+
+def _codex_live():
+    path = os.environ.get("CODEXCTL_SOCK") or os.path.join(codex_home(), "app-server-control", "app-server-control.sock")
+    with socket.socket(socket.AF_UNIX) as sock, sock.makefile("rb") as stream:
+        sock.settimeout(1)
+        sock.connect(os.path.expanduser(path))
+        client = _CodexSocket(sock, stream)
+        params = {}
+        while True:
+            page = client.call("thread/loaded/list", params)
+            for tid in page["data"]:
+                th = client.call("thread/read", {"threadId": tid, "includeTurns": False})["thread"]
+                state = th["status"]
+                status = state["type"]
+                if status == "notLoaded":
+                    continue
+                if status == "active":
+                    flags = state.get("activeFlags", [])
+                    status = "waiting" if "waitingOnApproval" in flags or "waitingOnUserInput" in flags else "running"
+                source = th.get("source")
+                sub = isinstance(source, dict) and "subAgent" in source
+                yield _live_row("codex", tid, status, th.get("name") or th.get("preview"),
+                                th.get("cwd"), th.get("updatedAt"), sub=sub)
+            if not page.get("nextCursor"):
+                return
+            params = {"cursor": page["nextCursor"]}
+
+
+_PROVIDERS = {"claude": _claude_live, "codex": _codex_live, "omp": _omp_live}
+
+
+def _live_snapshot(agent):
+    rows = {}
+    try:
+        for row in _PROVIDERS[agent]():
+            rows[row["id"]] = row
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ThreadError, http.client.HTTPException) as e:
+        return rows, str(e)
+    return rows, None
+
+
+def cmd_live(a):
+    cwd = os.getcwd() if a.here else a.cwd
+    if cwd:
+        cwd = os.path.realpath(os.path.expanduser(cwd))
+    rows = []
+    for agent in (a.agent,) if a.agent else AGENTS:
+        snapshot, error = _live_snapshot(agent)
+        if error:
+            print(f"thread: {agent} live discovery unavailable: {error}", file=sys.stderr)
+        for row in snapshot.values():
+            if row["sub"] and not a.all:
+                continue
+            if a.running and row["status"] != "running" or a.waiting and row["status"] != "waiting":
+                continue
+            if cwd and (not row["cwd"] or os.path.commonpath([cwd, os.path.realpath(row["cwd"])]) != cwd):
+                continue
+            rows.append(row)
+    rows.sort(key=lambda r: r["lastActivity"] or 0, reverse=True)
+    if a.json:
+        emit_json([dict(r, lastActivity=iso(r["lastActivity"])) for r in rows])
+    elif not rows:
+        print("no matching live threads found")
+    else:
+        for r in rows:
+            print(f"{r['id']}  {r['agent']:6} {r['pid'] or '-':>7}  {r['status']:9} "
+                  f"{clip1(r['title'], 70)}  [{short_path(r['cwd']) or '?'}]")
+
+
 # ---------------------------------------------------------------- peek and list
 
 _PEEK = {}
@@ -2032,6 +2223,16 @@ def build_parser():
     s.add_argument("--item-chars", type=int, default=3000, help="per-diff clip (default 3000)")
     s.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help=f"character budget for --diff (default {DEFAULT_BUDGET})")
     s.set_defaults(fn=cmd_changes)
+
+    s = sub.add_parser("live", help="open sessions reported by local runtimes, including idle sessions")
+    common(s, ref=False)
+    s.add_argument("--here", action="store_true", help="only sessions in this directory or below")
+    s.add_argument("--cwd", help="only sessions in this directory or below")
+    state = s.add_mutually_exclusive_group()
+    state.add_argument("--running", action="store_true", help="only sessions working now")
+    state.add_argument("--waiting", action="store_true", help="only sessions waiting on a person")
+    s.add_argument("--all", action="store_true", help="include subagents")
+    s.set_defaults(fn=cmd_live)
 
     s = sub.add_parser("list", help="recent threads across Claude, Codex and OMP")
     common(s, ref=False)
