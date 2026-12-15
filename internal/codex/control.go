@@ -59,7 +59,7 @@ func run(ctx context.Context, r control.Request) (control.Result, error) {
 	default:
 		return nil, fmt.Errorf("unknown Codex command %q", r.Command)
 	}
-	c, err := connect(ctx, time.Minute)
+	c, err := connect(ctx, time.Minute, r.Command == "stop" && r.KillProcesses)
 	if err != nil {
 		return nil, err
 	}
@@ -290,6 +290,20 @@ func (c *client) steer(r control.Request) (object, error) {
 }
 
 func (c *client) stop(r control.Request) (object, error) {
+	out := object{"threadId": r.ID, "interrupted": false, "turnId": nil}
+	if r.KillProcesses {
+		out["note"] = "Subagents' commands and detached commands may survive."
+		th, err := c.readThread(r.ID)
+		if err != nil {
+			return nil, err
+		}
+		// An unloaded thread has no terminal manager. Both clean and list
+		// would report "thread not found"; don't resume it just to stop it.
+		if th.Status["type"] == "notLoaded" {
+			out["threadStatus"], out["cleanupRequested"], out["trackedTerminalsEmpty"] = "notLoaded", false, true
+			return out, nil
+		}
+	}
 	active, err := c.activeTurn(r.ID)
 	if err != nil {
 		return nil, err
@@ -298,19 +312,46 @@ func (c *client) stop(r control.Request) (object, error) {
 		if err := c.call("turn/interrupt", object{"threadId": r.ID, "turnId": active}, nil); err != nil {
 			return nil, err
 		}
+		out["interrupted"], out["turnId"] = true, active
 	}
-	out := object{"threadId": r.ID, "interrupted": active != "", "turnId": optional(active)}
-	if r.KillProcesses {
-		for _, method := range []string{"thread/archive", "thread/unarchive"} {
-			if err := c.call(method, object{"threadId": r.ID}, nil); err != nil {
-				return nil, err
-			}
+	if !r.KillProcesses {
+		out["note"] = "commands the turn started may still be running; pass --kill-processes to clean up this thread's tracked commands"
+		return out, nil
+	}
+	if err := c.call("thread/backgroundTerminals/clean", object{"threadId": r.ID}, nil); err != nil {
+		if active != "" {
+			return out, fmt.Errorf("turn already interrupted; Codex terminal cleanup failed: %w", err)
 		}
-		out["processesKilled"] = true
-	} else {
-		out["note"] = "commands the turn started may still be running; pass --kill-processes to end them"
+		return out, fmt.Errorf("no turn was interrupted; Codex terminal cleanup failed: %w", err)
+	}
+	out["cleanupRequested"] = true
+	if c.trackedTerminalsEmpty(r.ID) {
+		out["trackedTerminalsEmpty"] = true
 	}
 	return out, nil
+}
+
+// Clean acknowledges submission. The first list can race the operation, and
+// even an empty list only confirms tracking ended, not that every OS PID exited.
+func (c *client) trackedTerminalsEmpty(id string) bool {
+	c.timeout = 500 * time.Millisecond // final, best-effort check on this connection
+	for attempt := range 2 {
+		if attempt > 0 {
+			select {
+			case <-c.ctx.Done():
+				return false
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		var page struct{ Data []struct{} }
+		if err := c.call("thread/backgroundTerminals/list", object{"threadId": id, "limit": 1}, &page); err != nil || page.Data == nil {
+			return false
+		}
+		if len(page.Data) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *client) models() (object, error) {

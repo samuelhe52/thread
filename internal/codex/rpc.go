@@ -75,7 +75,7 @@ type client struct {
 	collect   bool
 }
 
-func connect(ctx context.Context, timeout time.Duration) (*client, error) {
+func connect(ctx context.Context, timeout time.Duration, experimental bool) (*client, error) {
 	path, err := socketPath()
 	if err != nil {
 		return nil, err
@@ -95,6 +95,9 @@ func connect(ctx context.Context, timeout time.Duration) (*client, error) {
 	c.stopClose = context.AfterFunc(ctx, func() { conn.Close() })
 	go c.readLoop()
 	params := object{"clientInfo": object{"name": "thread", "version": "1"}}
+	if experimental {
+		params["capabilities"] = object{"experimentalApi": true}
+	}
 	if err = c.call("initialize", params, nil); err == nil {
 		err = c.send(object{"method": "initialized"})
 	}

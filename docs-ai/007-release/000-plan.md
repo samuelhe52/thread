@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Planned |
+| **Status** | Implemented ([action](001-action.md)) |
 | **Anchor date** | 2026-12-16 |
 | **Related** | [Unified control](../003-unified-control/000-plan.md), [OMP session control](../004-omp-session-control/000-plan.md) |
 

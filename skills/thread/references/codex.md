@@ -12,4 +12,4 @@ Run long reviews in the background. A review may keep running after a disconnect
 
 ## Stop
 
-`stop` interrupts the turn, but its commands may survive. `stop --kill-processes` also ends them and keeps the thread usable. There is nothing to `release`. Don't run `codex archive` unless the user asks: it files away the thread and its subagents.
+`stop` interrupts the turn, but its commands may survive. `stop --kill-processes` also asks Codex to end the commands it tracks for that thread, which stays usable. `trackedTerminalsEmpty: true` means Codex tracks none any more. Without it, check before assuming they ended. Subagents' commands and detached commands may survive. There is nothing to `release`. Don't run `codex archive` unless the user asks: it files away the thread and its subagents.

@@ -36,7 +36,7 @@ func Targets(ctx context.Context) ([]control.Target, error) { return Live(ctx, "
 
 // Live reads the shared daemon's roster without subscribing to or waking threads.
 func Live(ctx context.Context, target string) ([]control.Target, error) {
-	c, err := connect(ctx, time.Second)
+	c, err := connect(ctx, time.Second, false)
 	if err != nil {
 		return nil, err
 	}

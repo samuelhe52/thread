@@ -23,6 +23,11 @@ import (
 // Send notifications *before* the RPC response to exercise subscription races.
 func daemon(t *testing.T, handler func(string, object) (object, []object)) string {
 	t.Helper()
+	return daemonWithCapabilities(t, false, handler)
+}
+
+func daemonWithCapabilities(t *testing.T, experimental bool, handler func(string, object) (object, []object)) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "thread-codex-") // Darwin has short socket paths
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +58,11 @@ func daemon(t *testing.T, handler func(string, object) (object, []object)) strin
 			}
 			var result object
 			var notifications []object
-			if req.Method != "initialize" {
+			if req.Method == "initialize" {
+				if enabled := obj(req.Params["capabilities"])["experimentalApi"] == true; enabled != experimental {
+					t.Errorf("experimentalApi = %v, want %v", enabled, experimental)
+				}
+			} else {
 				result, notifications = handler(req.Method, req.Params)
 			}
 			for _, n := range notifications {
@@ -76,6 +85,79 @@ func daemon(t *testing.T, handler func(string, object) (object, []object)) strin
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return dir
+}
+
+func TestStopTrackedTerminals(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		plain, deny bool
+	}{
+		{"plain interrupt", "active", true, false},
+		{"interrupt then clean", "active", false, false},
+		{"clean after turn", "idle", false, false},
+		{"already unloaded", "notLoaded", false, false},
+		{"rejected after interrupt", "active", false, true},
+		{"rejected while idle", "idle", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			active := tc.state == "active"
+			interrupted := false
+			daemonWithCapabilities(t, !tc.plain, func(method string, p object) (object, []object) {
+				if p["threadId"] != "t" || tc.state == "notLoaded" && method != "thread/read" {
+					t.Errorf("unexpected %s: %v", method, p)
+				}
+				switch method {
+				case "thread/read":
+					return object{"thread": object{"status": object{"type": tc.state}}}, nil
+				case "thread/turns/list":
+					if active {
+						return object{"data": []object{{"id": "u", "status": "inProgress"}}}, nil
+					}
+					return object{"data": []object{}}, nil
+				case "turn/interrupt":
+					if !active || p["turnId"] != "u" {
+						t.Errorf("unexpected interrupt: %v", p)
+					}
+					interrupted = true
+				case "thread/backgroundTerminals/clean":
+					if tc.plain || interrupted != active {
+						t.Errorf("unexpected cleanup after interrupt=%v", interrupted)
+					}
+					if tc.deny {
+						return object{"rpcFailure": "method unavailable"}, nil
+					}
+				case "thread/backgroundTerminals/list":
+					if active {
+						return object{"data": []object{}}, nil
+					}
+					return object{"data": []object{{"processId": "123"}}}, nil
+				default:
+					t.Errorf("unexpected stop RPC %s", method)
+				}
+				return object{}, nil
+			})
+			out, err := Run(t.Context(), control.Request{Command: "stop", ID: "t", KillProcesses: !tc.plain})
+			if out["interrupted"] != active || out["processesKilled"] != nil {
+				t.Fatalf("incorrect stop outcome: %v, %v", out, err)
+			}
+			if tc.deny {
+				want := "no turn was interrupted"
+				if active {
+					want = "turn already interrupted"
+				}
+				if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "method unavailable") || out["cleanupRequested"] == true {
+					t.Fatalf("lost cleanup refusal: %v, %v", out, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.plain && (out["cleanupRequested"] != (tc.state != "notLoaded") || (out["trackedTerminalsEmpty"] == true) != (tc.state != "idle")) {
+				t.Fatalf("incorrect cleanup outcome: %v", out)
+			}
+		})
+	}
 }
 
 func TestConcurrentQueueCannotSteer(t *testing.T) {
