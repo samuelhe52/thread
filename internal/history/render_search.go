@@ -187,7 +187,7 @@ func renderGrep(th *Thread, opts Options) (string, error) {
 	fmt.Fprintf(&out, "%d %s for /%s/ in %s of %s thread %s%s", total, word, opts.Pattern, renderPlural(items, "item"), th.Agent, th.ID, renderTitle(th, 60))
 	used, shown := utf8.RuneCountInString(out.String()), 0
 	for _, hit := range hits {
-		if used > opts.Budget {
+		if opts.Budget > 0 && used > opts.Budget {
 			break
 		}
 		out.WriteByte('\n')

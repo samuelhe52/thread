@@ -46,9 +46,9 @@ func (w *worker) initialize(ctx context.Context, r control.Request) error {
 	if !*state.IsSettled {
 		return errors.New("new OMP session is already busy")
 	}
-	if r.Profile != "" && state.SessionFile != "" {
-		if err := history.RememberOMPProfile(state.SessionID, state.SessionFile); err != nil {
-			return fmt.Errorf("index OMP profile: %w", err)
+	if state.SessionFile != "" && (r.Profile != "" || r.Env["PI_CODING_AGENT_DIR"] != "" || r.Env["HOME"] != "") {
+		if err := history.RememberOMPTranscript(state.SessionID, state.SessionFile); err != nil {
+			return fmt.Errorf("index OMP transcript: %w", err)
 		}
 	}
 	w.mu.Lock()

@@ -180,7 +180,7 @@ func renderChanges(th *Thread, opts Options) (string, error) {
 				header := fmt.Sprintf("\n### %s · turn %d · %s\n", Rel(f.path, th.Cwd), use.turn, use.op)
 				diff := renderClipMid(use.item.Diff, opts.ItemChars)
 				used += utf8.RuneCountInString(header) + utf8.RuneCountInString(diff)
-				if used > opts.Budget {
+				if opts.Budget > 0 && used > opts.Budget {
 					fmt.Fprintf(&out, "\n\n[diffs cut at %d chars; raise --budget or use --json]", opts.Budget)
 					break diffs
 				}

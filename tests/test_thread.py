@@ -146,6 +146,7 @@ class Base(unittest.TestCase):
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR",
                                                   "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR",
                                                   "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HOME", "PATH")}
+        self.env["PI_CODING_AGENT_DIR"] = os.environ.pop("PI_CODING_AGENT_DIR", None)
         self.env["C3TL_CLAUDE"] = os.environ.get("C3TL_CLAUDE")
         os.environ["C3TL_CLAUDE"] = os.path.join(self.tmp, "test-claude")
         os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "state")
@@ -612,7 +613,11 @@ for line in sys.stdin:
                     try:
                         child.close()
                         client.settimeout(5)
-                        req = dict(command="start", profile="work", message="go")
+                        req = dict(command="start", message="go")
+                        if disconnect:
+                            req["profile"] = "work"
+                        else:
+                            req["env"] = {"PI_CODING_AGENT_DIR": os.path.join(self.tmp, "profile")}
                         client.sendall(json.dumps(req).encode() + b"\n")
                         with ready.accept()[0] as prompt:
                             # Native code has received the work but has not replied.
@@ -817,6 +822,48 @@ class ListFindTests(Base):
         self.assertEqual(out.strip().splitlines()[0].split()[0], OMP_ID)
         code, out, _ = self.run_cli("list", "--json")
         self.assertEqual({r["agent"] for r in json.loads(out)}, {"claude", "codex", "omp"})
+
+    def test_linked_codex_store(self):
+        self.codex()
+        root = os.environ["CODEX_HOME"]
+        store = os.path.join(root, "sessions")
+        moved = os.path.join(self.tmp, "relocated")
+        os.rename(store, moved)
+        os.symlink(moved, store)
+        self.assertIn("All fixed.", json.dumps(self.read_session(CODEX_ID)))
+        year = os.path.join(moved, "2026")
+        archive = os.path.join(self.tmp, "archive")
+        os.rename(year, archive)
+        os.symlink(archive, year)
+        os.symlink(moved, os.path.join(archive, "cycle"))
+        os.symlink("missing", os.path.join(moved, "dangling"))
+        self.assertIn("All fixed.", json.dumps(self.read_session(CODEX_ID)))
+
+    def test_native_omp_store(self):
+        self.omp()
+        os.environ["PI_CODING_AGENT_DIR"] = os.environ.pop("THREAD_OMP_DIR")
+        self.assertIn("Build script tidied.", json.dumps(self.read_session(OMP_ID)))
+        os.environ["THREAD_OMP_DIR"] = os.path.join(self.tmp, "other")
+        self.assertNotEqual(self.run_cli("read", OMP_ID)[0], 0)
+
+    def test_historical_subagent(self):
+        self.codex()
+        with sqlite3.connect(os.path.join(os.environ["CODEX_HOME"], "state_5.sqlite")) as db:
+            db.execute("CREATE TABLE threads (id TEXT, thread_source TEXT)")
+            db.execute("INSERT INTO threads VALUES (?, 'subagent')", (CODEX_ID,))
+        self.assertEqual(json.loads(self.run_cli("list", "--json")[1]), [])
+        rows = json.loads(self.run_cli("list", "--all", "--json")[1])
+        self.assertEqual([(r["id"], r["sub"]) for r in rows], [(CODEX_ID, True)])
+
+    def test_unlimited_text_budget(self):
+        self.codex()
+        for args, want in [(("grep", CODEX_ID, "fixed"), "All »fixed«."),
+                           (("changes", CODEX_ID, "--diff"), "-a\n+b")]:
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, "--budget", "0")
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(want, out)
+                self.assertNotIn(want, self.run_cli(*args, "--budget", "1")[1])
 
     def test_find_json_escape_variants(self):
         text = 'first\n<second> & "tail"'

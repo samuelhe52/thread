@@ -384,7 +384,7 @@ func (rt Runtimes) List(ctx context.Context, cmd string, o Options) error {
 					st = quickStatus(e)
 				}
 			}
-			rows = append(rows, control.Target{Agent: e.Agent, ID: e.ID, Cwd: i.Cwd, Model: i.Model, Effort: i.Effort, Updated: e.Mtime, Status: st, Name: first(i.Title, Clip1(i.Prompt, 80))})
+			rows = append(rows, control.Target{Agent: e.Agent, ID: e.ID, Sub: i.Sub, Cwd: i.Cwd, Model: i.Model, Effort: i.Effort, Updated: e.Mtime, Status: st, Name: first(i.Title, Clip1(i.Prompt, 80))})
 		}
 	}
 	data := make([]map[string]any, 0, len(rows))

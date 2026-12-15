@@ -139,7 +139,7 @@ Use `--agent` to query just one runtime, `--cwd` to select a directory tree, or 
 |---|---|---|
 | Claude Code | `~/.claude/projects/*/<id>.jsonl` (`CLAUDE_CONFIG_DIR`) | Follows the live branch after rewinds; reads the live session registry for status. |
 | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` (`CODEX_HOME`) | `.jsonl` and `.jsonl.zst`; joins paginated history segments; titles, branch and subagent edges come from `state_5.sqlite`, opened read-only. |
-| OMP | `~/.omp/agent/sessions` (`THREAD_OMP_DIR`) | Follows the live branch; tool intents are shown. |
+| OMP | `~/.omp/agent/sessions` (`THREAD_OMP_DIR` takes precedence over `PI_CODING_AGENT_DIR`) | Follows the live branch; tool intents are shown. |
 | Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs` | Reads full JSONL transcripts or chunks, falling back to compact logs. History works without the `agy` executable. Conversations without a local transcript are not searchable. |
 
 ## Tests

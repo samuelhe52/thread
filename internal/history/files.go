@@ -25,7 +25,7 @@ func Home(agent string) string {
 	case "codex":
 		return first(os.Getenv("CODEX_HOME"), filepath.Join(h, ".codex"))
 	case "omp":
-		return first(os.Getenv("THREAD_OMP_DIR"), filepath.Join(h, ".omp", "agent"))
+		return first(os.Getenv("THREAD_OMP_DIR"), os.Getenv("PI_CODING_AGENT_DIR"), filepath.Join(h, ".omp", "agent"))
 	case "agy":
 		return filepath.Join(h, ".gemini", "antigravity-cli")
 	}

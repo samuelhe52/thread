@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,9 +58,9 @@ func agyEntry(folder string) *Entry {
 	return nil
 }
 
-// RememberOMPProfile links only sessions launched through thread, not every
-// transcript in the user's isolated profiles. The file can appear after launch.
-func RememberOMPProfile(id, path string) error {
+// RememberOMPTranscript links only sessions launched through thread, not every
+// transcript in an isolated store. The file can appear after launch.
+func RememberOMPTranscript(id, path string) error {
 	if !uuidRE.MatchString(id) || !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
 		return errors.New("invalid OMP session ID or transcript path")
 	}
@@ -76,6 +75,48 @@ func RememberOMPProfile(id, path string) error {
 		}
 	}
 	return nil
+}
+
+// Follow relocated directories without repeatedly walking mirrors or loops.
+// Resolve only roots and links, not each individual rollout.
+func codexRollouts(visit func(path string, match []string)) {
+	seen := make(map[string]bool)
+	var walk func(string)
+	walk = func(dir string) {
+		if seen[dir] {
+			return
+		}
+		seen[dir] = true
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if e.IsDir() {
+				walk(filepath.Join(dir, e.Name()))
+				continue
+			}
+			if e.Type()&os.ModeSymlink != 0 {
+				target, err := filepath.EvalSymlinks(filepath.Join(dir, e.Name()))
+				if err != nil {
+					continue
+				}
+				st, err := os.Stat(target)
+				if err != nil {
+					continue
+				}
+				if st.IsDir() {
+					walk(target)
+					continue
+				}
+			}
+			if m := codexFile.FindStringSubmatch(e.Name()); m != nil {
+				visit(filepath.Join(dir, e.Name()), m)
+			}
+		}
+	}
+	for _, base := range []string{"sessions", "archived_sessions"} {
+		if dir, err := filepath.EvalSymlinks(filepath.Join(Home("codex"), base)); err == nil {
+			walk(dir)
+		}
+	}
 }
 
 // Index is an immutable, newest-first snapshot for the duration of one invocation.
@@ -100,25 +141,15 @@ var Index = sync.OnceValue(func() []*Entry {
 		}
 	}
 	codex := map[string]*Entry{}
-	for _, dir := range []string{"sessions", "archived_sessions"} {
-		filepath.WalkDir(filepath.Join(Home("codex"), dir), func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			m := codexFile.FindStringSubmatch(d.Name())
-			if m == nil {
-				return nil
-			}
-			e := codex[m[1]]
-			if e == nil {
-				e = &Entry{Agent: "codex", ID: m[1]}
-				codex[m[1]] = e
-				out = append(out, e)
-			}
-			e.add(first(m[2], m[1]), p)
-			return nil
-		})
-	}
+	codexRollouts(func(p string, m []string) {
+		e := codex[m[1]]
+		if e == nil {
+			e = &Entry{Agent: "codex", ID: m[1]}
+			codex[m[1]] = e
+			out = append(out, e)
+		}
+		e.add(first(m[2], m[1]), p)
+	})
 	for _, p := range glob(Home("omp"), "sessions", "*", "*.jsonl") {
 		if m := ompFile.FindStringSubmatch(filepath.Base(p)); m != nil {
 			add("omp", m[1], p)
