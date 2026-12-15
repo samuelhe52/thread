@@ -1,25 +1,25 @@
 import base64
 import hashlib
-import io
+import datetime
 import json
 import os
 import shutil
 import socket
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr, redirect_stdout
 
-import importlib.util
 
-_spec = importlib.util.spec_from_file_location("thread_cli", os.path.join(os.path.dirname(__file__), "..", "thread.py"))
-thread = importlib.util.module_from_spec(_spec)
-sys.modules["thread_cli"] = thread
-_spec.loader.exec_module(thread)
+def setUpModule():
+    global binary
+    build = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(build.cleanup)
+    binary = os.path.join(build.name, "thread")
+    subprocess.run(["go", "build", "-o", binary, "."], check=True,
+                   cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 CLAUDE_ID = "11111111-2222-4333-8444-555555555555"
 CLAUDE_ID2 = "11111111-9999-4333-8444-555555555555"
@@ -144,7 +144,9 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR",
                                                   "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR",
-                                                  "HOME", "PATH")}
+                                                  "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HOME", "PATH")}
+        os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "state")
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "config")
         os.environ["HOME"] = self.tmp
         os.environ["PATH"] = self.tmp + os.pathsep + os.environ["PATH"]
         self.agy_listing("No saved conversations found.")
@@ -154,7 +156,6 @@ class Base(unittest.TestCase):
         os.environ["CODEX_HOME"] = os.path.join(self.tmp, "codex")
         os.environ["THREAD_OMP_DIR"] = os.path.join(self.tmp, "omp")
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-        self.reset()
 
     def tearDown(self):
         for k, v in self.env.items():
@@ -163,13 +164,11 @@ class Base(unittest.TestCase):
             else:
                 os.environ[k] = v
         shutil.rmtree(self.tmp, ignore_errors=True)
-        self.reset()
 
-    def reset(self):
-        thread._INDEX = None
-        thread._PEEK.clear()
-        thread._CODEX_DB = {}
-        thread._AGY_DB = None
+    def read_session(self, ref):
+        code, out, err = self.run_cli("read", ref, "--json")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
 
     def agy_listing(self, output):
         exe = os.path.join(self.tmp, "agy")
@@ -200,7 +199,7 @@ class Base(unittest.TestCase):
                     import compression.zstd as zstd
                     with open(p, "rb") as f, zstd.open(p + ".zst", "wb") as g:
                         g.write(f.read())
-                except ImportError:  # Python < 3.14: use the zstd binary, as thread.py does
+                except ImportError:  # Python < 3.14: use the zstd binary
                     if not shutil.which("zstd"):
                         self.skipTest("needs Python 3.14+ or the zstd binary")
                     subprocess.run(["zstd", "-q", p, "-o", p + ".zst"], check=True)
@@ -217,10 +216,8 @@ class Base(unittest.TestCase):
         return p
 
     def run_cli(self, *argv):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = thread.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
+        p = subprocess.run([binary, *argv], capture_output=True, text=True, timeout=10)
+        return p.returncode, p.stdout, p.stderr
 
 
 class LiveTests(Base):
@@ -279,7 +276,8 @@ class LiveTests(Base):
                     key, val = line.split(b": ", 1)
                     headers[key] = val
             digest = hashlib.sha1(headers[b"Sec-WebSocket-Key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()
-            f.write(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + base64.b64encode(digest) + b"\r\n\r\n")
+            f.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    b"Sec-WebSocket-Accept: " + base64.b64encode(digest) + b"\r\n\r\n")
 
             def recv():
                 _, size = f.read(2)
@@ -371,8 +369,8 @@ class AgyTests(Base):
             self.assertIn(text, out)
         for text in ("hidden", "superseded", "injected context", "compact"):
             self.assertNotIn(text, out)
-        self.assertEqual(thread.resolve(path).id, AGY_ID)
-        self.assertEqual(thread.resolve("Build fixes").id, AGY_ID)
+        self.assertEqual(self.read_session(path)["id"], AGY_ID)
+        self.assertEqual(self.read_session("Build fixes")["id"], AGY_ID)
         self.assertIn(AGY_ID, self.run_cli("list", "--cwd", "/work/my project")[1])
         changes = json.loads(self.run_cli("changes", AGY_ID, "--json", "--diff")[1])
         self.assertEqual([f["path"] for f in changes["files"]], ["/work/my project/main.py"])
@@ -402,14 +400,16 @@ class AgyTests(Base):
         db.close()
         self.agy_listing(f"Saved conversations: 1\n{AGY_ID}  1 MB  2026-11-20 14:30  active  First turn")
         rows = json.loads(self.run_cli("live", "--agent", "agy", "--json")[1])
-        self.assertEqual(rows[0]["lastActivity"], thread.iso(thread.parse_ts("2026-11-20 14:30")))
+        self.assertEqual(datetime.datetime.fromisoformat(rows[0]["lastActivity"].replace("Z", "+00:00")).timestamp(),
+                         datetime.datetime.fromisoformat("2026-11-20 14:30").timestamp())
         os.makedirs(os.path.join(self.root, "conversations"))
         wal = os.path.join(self.root, "conversations", AGY_ID + ".db-wal")
         with open(wal, "wb"):
             pass
         self.agy_listing(f"Saved conversations: 1\n{AGY_ID}  1 MB  0001-01-01 00:00  active  First turn")
         rows = json.loads(self.run_cli("list", "--agent", "agy", "--running", "--since", "1h", "--json")[1])
-        self.assertEqual(rows[0]["lastActivity"], thread.iso(os.path.getmtime(wal)))
+        self.assertAlmostEqual(datetime.datetime.fromisoformat(rows[0]["lastActivity"].replace("Z", "+00:00")).timestamp(),
+                               os.path.getmtime(wal), places=5)
 
     def test_presence_gates_saved_activity(self):
         self.summary()
@@ -431,25 +431,24 @@ class AgyTests(Base):
 class ClaudeTests(Base):
     def test_rewind_dropped_parallel_tools_kept(self):
         self.claude()
-        th = thread.load(thread.resolve(CLAUDE_ID))
-        users = [i["text"] for t in th.turns for i in t["items"] if i["kind"] == "user"]
+        th = self.read_session(CLAUDE_ID)
+        users = [i["text"] for t in th["turns"] for i in t["items"] if i["kind"] == "user"]
         self.assertIn("Please fix the parser bug", users)            # system reminder stripped
         self.assertNotIn("Old question that was rewound", users)     # abandoned branch
         self.assertIn("New question after the rewind", users)
         self.assertIn("also update the docs", users)                 # queued while busy
-        tools = th.tools()
+        tools = [i for t in th["turns"] for i in t["items"] if i["kind"] == "tool"]
         self.assertEqual([t["name"] for t in tools], ["Bash", "Edit"])  # both parallel calls kept
         self.assertTrue(tools[0]["failed"])
         self.assertEqual(tools[0]["exit"], 1)
-        self.assertEqual(th.title, "Parser fix")                     # custom title beats ai title
-        self.assertEqual(th.branch, "feat/x")
-        self.assertEqual(th.model, "claude-test")
-        self.assertEqual(th.compactions, 1)
-        self.assertEqual(th.prs, ["https://github.com/x/y/pull/1"])
-        self.assertEqual(th.related.get(CODEX_ID2), "mentioned") if (("codex", CODEX_ID2) in thread.index()) else None
-        self.assertEqual(list(th.file_changes()), ["/work/proj/src/parse.py"])
-        self.assertEqual(th.status, "closed")
-        self.assertTrue(any("pasted image" in d for _, d in th.attachments))
+        self.assertEqual(th["title"], "Parser fix")
+        self.assertEqual(th["branch"], "feat/x")
+        self.assertEqual(th["model"], "claude-test")
+        self.assertEqual(th["compactions"], 1)
+        self.assertEqual(th["prs"], ["https://github.com/x/y/pull/1"])
+        self.assertEqual([f["path"] for f in th["files"]], ["/work/proj/src/parse.py"])
+        self.assertEqual(th["status"], "closed")
+        self.assertTrue(any("pasted image" in d["what"] for d in th["attachments"]))
 
     def test_live_registry_status(self):
         self.claude()
@@ -457,8 +456,8 @@ class ClaudeTests(Base):
         os.makedirs(os.path.dirname(reg))
         with open(reg, "w") as f:
             json.dump({"pid": os.getpid(), "sessionId": CLAUDE_ID, "status": "busy", "kind": "bg"}, f)
-        th = thread.load(thread.resolve(CLAUDE_ID))
-        self.assertEqual(th.status, "running")
+        th = self.read_session(CLAUDE_ID)
+        self.assertEqual(th["status"], "running")
 
     def test_read_output(self):
         self.claude()
@@ -477,41 +476,41 @@ class ClaudeTests(Base):
 
 class CodexTests(Base):
     def check_thread(self, th):
-        users = [i["text"] for t in th.turns for i in t["items"] if i["kind"] == "user"]
+        users = [i["text"] for t in th["turns"] for i in t["items"] if i["kind"] == "user"]
         self.assertEqual(users, ["Implement the feature", "Edited follow-up"])
-        self.assertEqual(th.segments, 2)
-        self.assertEqual(th.model, "gpt-test")
-        self.assertEqual(th.effort, "high")
-        self.assertEqual(th.branch, "main")
-        self.assertEqual(th.related.get(CODEX_ID2), "subagent")
-        self.assertEqual(list(th.file_changes()), ["/work/cx/Sources/Lexer.swift"])
-        texts = [i["text"] for t in th.turns for i in t["items"] if i["kind"] == "assistant"]
+        self.assertEqual(len(th["paths"]), 2)
+        self.assertEqual(th["model"], "gpt-test")
+        self.assertEqual(th["effort"], "high")
+        self.assertEqual(th["branch"], "main")
+        self.assertIn({"id": CODEX_ID2, "relation": "subagent"}, th["related"])
+        self.assertEqual([f["path"] for f in th["files"]], ["/work/cx/Sources/Lexer.swift"])
+        texts = [i["text"] for t in th["turns"] for i in t["items"] if i["kind"] == "assistant"]
         self.assertTrue(any("[P1] Lexer drops the last token (Sources/Lexer.swift:3-5)" in x for x in texts))
 
     def test_segments_and_items(self):
         self.codex()
-        th = thread.load(thread.resolve(CODEX_ID))
+        th = self.read_session(CODEX_ID)
         self.check_thread(th)
-        self.assertEqual(th.status, "idle")
+        self.assertEqual(th["status"], "idle")
 
     def test_zstd_segments(self):
         self.codex(compress=True)
-        th = thread.load(thread.resolve(CODEX_ID))
+        th = self.read_session(CODEX_ID)
         self.check_thread(th)
 
     def test_running_turn(self):
         self.codex(running=True)
-        th = thread.load(thread.resolve(CODEX_ID))
-        self.assertEqual(th.status, "running?")
-        self.assertEqual(th.turns[-1]["status"], "open")
+        th = self.read_session(CODEX_ID)
+        self.assertEqual(th["status"], "running?")
+        self.assertEqual(th["turns"][-1]["status"], "open")
         self.assertEqual(json.loads(self.run_cli("list", "--running", "--agent", "codex", "--json")[1]), [])
 
     def test_codex_link_and_segment_path(self):
         p = self.codex()
-        self.assertEqual(thread.resolve(f"codex://threads/{CODEX_ID}").id, CODEX_ID)
-        e = thread.resolve(p)
-        self.assertEqual((e.agent, e.id), ("codex", CODEX_ID))
-        self.assertEqual(len(e.files), 2)  # a segment path reads the whole thread
+        self.assertEqual(self.read_session(f"codex://threads/{CODEX_ID}")["id"], CODEX_ID)
+        e = self.read_session(p)
+        self.assertEqual((e["agent"], e["id"]), ("codex", CODEX_ID))
+        self.assertEqual(len(e["paths"]), 2)
 
     def test_grep_reaches_outputs_and_diffs(self):
         self.codex()
@@ -532,13 +531,13 @@ class CodexTests(Base):
 class OmpTests(Base):
     def test_parse(self):
         self.omp()
-        th = thread.load(thread.resolve(OMP_ID))
-        self.assertEqual(th.status, "closed")
-        self.assertEqual(th.model, "omp-model")
-        self.assertEqual(list(th.file_changes()), ["/work/omp/scripts/build.sh"])
-        tool = th.tools()[0]
+        th = self.read_session(OMP_ID)
+        self.assertEqual(th["status"], "closed")
+        self.assertEqual(th["model"], "omp-model")
+        self.assertEqual([f["path"] for f in th["files"]], ["/work/omp/scripts/build.sh"])
+        tool = next(i for t in th["turns"] for i in t["items"] if i["kind"] == "tool")
         self.assertIn("Simplify build flags", tool["line"])
-        self.assertEqual(th.turns[-1]["status"], "completed")
+        self.assertEqual(th["turns"][-1]["status"], "completed")
         code, out, _ = self.run_cli("meta", OMP_ID)
         self.assertIn('"OMP: tidy the build"', out)  # icon-font glyph removed
 
@@ -555,6 +554,14 @@ class ResolveTests(Base):
         self.assertIn(CODEX_ID, err)
         self.assertIn(CODEX_ID2, err)
 
+    def test_newest_mirror_wins_when_a_session_moves(self):
+        self.claude()
+        new = os.path.join(self.tmp, "claude", "projects", "moved", CLAUDE_ID + ".jsonl")
+        write_jsonl(new, claude_rows() + [dict(type="custom-title", customTitle="Moved session")])
+        self.assertEqual(self.read_session(CLAUDE_ID)["title"], "Moved session")
+        rows = json.loads(self.run_cli("list", "--json")[1])
+        self.assertEqual([row["id"] for row in rows], [CLAUDE_ID])
+
     def test_unknown_id(self):
         code, _, err = self.run_cli("read", "99999999-2222-4333-8444-555555555555")
         self.assertEqual(code, 1)
@@ -562,8 +569,56 @@ class ResolveTests(Base):
 
     def test_id_inside_pasted_text_and_title(self):
         self.claude()
-        self.assertEqual(thread.resolve(f"see {CLAUDE_ID} please").id, CLAUDE_ID)
-        self.assertEqual(thread.resolve("Parser fix").id, CLAUDE_ID)
+        self.assertEqual(self.read_session(f"see {CLAUDE_ID} please")["id"], CLAUDE_ID)
+        self.assertEqual(self.read_session("Parser fix")["id"], CLAUDE_ID)
+
+
+class ControlTests(Base):
+    def test_mismatched_harness_and_read_only_agent(self):
+        self.omp()
+        code, out, _ = self.run_cli("steer", OMP_ID, "stop", "--agent", "claude")
+        self.assertNotEqual(code, 0)
+        self.assertIn("belongs to omp", json.loads(out)["error"])
+        code, out, _ = self.run_cli("status", OMP_ID[:8])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["threadStatus"], "disconnected")
+        self.assertEqual(json.loads(out)["agent"], "omp")
+        for cmd in (("start", "hello"), ("stop", AGY_ID)):
+            code, out, _ = self.run_cli(*cmd, "--agent", "agy")
+            self.assertNotEqual(code, 0)
+            self.assertIn("read-only", json.loads(out)["error"])
+
+    def test_role_precedence_and_harness_constraints(self):
+        root = os.path.join(os.environ["XDG_CONFIG_HOME"], "thread")
+        os.makedirs(root)
+        with open(os.path.join(root, "roles.toml"), "w") as f:
+            f.write('''default_role = "worker"
+[roles.worker]
+agent = "omp"
+compact_at = 200000
+effort = "high"
+tools = ["read", "bash"]
+[roles.worker.config]
+"providers.cacheWarming" = "idle"
+''')
+        code, out, _ = self.run_cli("start", "--dry-run", "--compact-at", "150k",
+                                    "-c", "providers.cacheWarming=off", "--env", "TOKEN=private")
+        self.assertEqual(code, 0, out)
+        launch = json.loads(out)
+        self.assertEqual(launch["compactAt"], 150000)
+        self.assertEqual(launch["tools"], ["read", "bash"])
+        self.assertEqual(launch["effort"], "high")
+        self.assertEqual(launch["config"]["providers.cacheWarming"], "off")
+        self.assertNotIn("private", out)
+        for args in (("--role", "worker", "--agent", "codex"),
+                     ("--agent", "claude", "--compact-at", "50k"),
+                     ("--agent", "omp", "--sandbox", "read-only"),
+                     ("--compact-at", "0")):
+            self.assertNotEqual(self.run_cli("start", "--dry-run", *args)[0], 0)
+        code, out, _ = self.run_cli("start", "--agent", "claude", "--dry-run", "--compact-at", "1M")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("role", json.loads(out))
+        self.assertEqual(json.loads(out)["compactAt"], 1000000)
 
 
 class BudgetTests(Base):
@@ -644,10 +699,11 @@ class BudgetTests(Base):
         self.assertIn("+x = 2", out)
 
     def test_parse_turns(self):
-        self.assertEqual(thread.parse_turns("1,3-4,-2", 10), {1, 3, 4, 9, 10})
-        self.assertEqual(thread.parse_turns("8-", 10), {8, 9, 10})
-        with self.assertRaises(thread.ThreadError):
-            thread.parse_turns("x", 3)
+        self.claude(self.long_thread(10))
+        for spec, want in [("1,3-4,-2", [1, 3, 4, 9, 10]), ("8-", [8, 9, 10])]:
+            turns = json.loads(self.run_cli("read", CLAUDE_ID, "--turns", spec, "--json")[1])["turns"]
+            self.assertEqual([t["index"] for t in turns], want)
+        self.assertNotEqual(self.run_cli("read", CLAUDE_ID, "--turns", "x")[0], 0)
 
 
 class ListFindTests(Base):
