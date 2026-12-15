@@ -76,6 +76,102 @@ func TestGrepUnsupportedExpressions(t *testing.T) {
 	}
 }
 
+func TestReadCountsOnlySuccessfulCallsPerTurn(t *testing.T) {
+	th := &Thread{Entry: &Entry{}, Turns: []*Turn{
+		{Index: 1, Items: []*Item{
+			{Kind: "tool", Line: "$ setup"},
+			{Kind: "tool", Line: "$ test", Failed: true},
+			{Kind: "assistant", Text: "Retrying."},
+			{Kind: "tool", Line: "$ retry"},
+			{Kind: "tool", Line: "read log"},
+		}},
+		{Index: 2, Items: []*Item{
+			{Kind: "tool", Line: "$ build"},
+			{Kind: "tool", Line: "$ deploy", Pending: true},
+		}},
+	}}
+	out, err := Render("read", th, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"3 tool calls: shell×2, read", "✗ $ test", "Retrying.", "1 tool call: shell", "$ deploy (no result)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "  · ") != 4 || strings.Contains(out, "[trimmed") {
+		t.Fatalf("expected two summaries and two individual calls:\n%s", out)
+	}
+}
+
+func TestReadSummarizesRecentToolsBeforeCuttingMessages(t *testing.T) {
+	older := strings.Repeat("early decision ", 100)
+	items := []*Item{{Kind: "user", Text: "check the build"}}
+	for n := range 60 {
+		if n == 30 {
+			items = append(items, &Item{Kind: "assistant", Text: "changing approach"},
+				&Item{Kind: "tool", Line: "$ make test", Failed: true})
+		}
+		items = append(items, &Item{Kind: "tool", Line: "$ inspect " + strings.Repeat("x", 120)})
+	}
+	items = append(items, &Item{Kind: "assistant", Text: "build fixed"})
+	th := &Thread{Entry: &Entry{}, Turns: []*Turn{
+		{Index: 1, Items: []*Item{{Kind: "assistant", Text: older}}},
+		{Index: 2, Items: items},
+	}}
+	out, err := Render("read", th, Options{Budget: 8000, Tools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{older, "60 tool calls: shell×60", "changing approach", "✗ $ make test", "build fixed"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	full, err := Render("read", th, Options{Tools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, err := Render("read", th, Options{Tools: true, Budget: utf8.RuneCountInString(full) + 1})
+	if err != nil || exact != full || strings.Count(exact, "$ inspect") != 60 {
+		t.Fatalf("calls collapsed despite fitting: %v\n%s", err, exact)
+	}
+}
+
+func TestReadCompactHeader(t *testing.T) {
+	th := &Thread{Entry: &Entry{}, Turns: []*Turn{{Index: 1}}}
+	for _, name := range []string{"one", "two", "three", "four", "five"} {
+		th.Related = append(th.Related, Relation{ID: name, Relation: "mentioned"})
+		th.Turns[0].Items = append(th.Turns[0].Items, &Item{
+			Kind: "tool", Line: "edit", Files: []Change{{Path: name + ".go", Op: "edit"}},
+		})
+	}
+	out, err := Render("read", th, Options{Budget: 8000})
+	if err != nil || strings.Count(out, "+2 more") != 2 || strings.Contains(out, "four") {
+		t.Fatalf("expected counted header previews: %v\n%s", err, out)
+	}
+	meta, err := Render("meta", th, Options{})
+	if err != nil || !strings.Contains(meta, "four.go") || !strings.Contains(meta, "five (mentioned") {
+		t.Fatalf("missing header details: %v\n%s", err, meta)
+	}
+}
+
+func TestReadOversizedExchange(t *testing.T) {
+	th := &Thread{Entry: &Entry{}, Turns: []*Turn{{Index: 1, Items: []*Item{
+		{Kind: "user", Text: "start prompt " + strings.Repeat("界", 9000) + " end prompt"},
+		{Kind: "assistant", Text: "start reply " + strings.Repeat("文", 9000) + " end reply"},
+	}}}}
+	out, err := Render("read", th, Options{Budget: 8000})
+	if err != nil || !utf8.ValidString(out) || utf8.RuneCountInString(out)+1 > 8000 {
+		t.Fatalf("invalid output: %v\n%s", err, out)
+	}
+	for _, want := range []string{"start prompt", "end prompt", "start reply", "end reply", "--turns N", "--since"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestReadBudgetPreservesMultibyteEnds(t *testing.T) {
 	th := &Thread{Entry: &Entry{}, Turns: []*Turn{{Index: 1, Items: []*Item{
 		{Kind: "user", Text: "第一步"},

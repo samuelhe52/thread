@@ -24,7 +24,7 @@ func ompTool(block map[string]any, cwd string) *Item {
 	}
 	path := str(args["path"])
 	intent := first(str(args["i"]), str(block["intent"]))
-	item := &Item{Kind: "tool", ID: str(block["id"]), Name: name, Input: toolJSON(args)}
+	item := &Item{Kind: "tool", ID: str(block["id"]), Name: name, Input: toolJSON(args), Pending: true}
 	switch name {
 	case "bash":
 		item.Line = "$ " + str(args["command"])
@@ -157,6 +157,7 @@ func ompMessage(th *Thread, ts time.Time, msg map[string]any, pending map[string
 		id := str(msg["toolCallId"])
 		if item := pending[id]; item != nil {
 			delete(pending, id)
+			item.Pending = false
 			item.Output = textOf(content)
 			item.HasFailed, item.Failed = true, msg["isError"] == true
 		}

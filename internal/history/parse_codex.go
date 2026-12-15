@@ -365,11 +365,12 @@ func codexResponse(th *Thread, ts time.Time, p map[string]any, pending map[strin
 				break
 			}
 		}
-		item := &Item{Kind: "tool", ID: id, Name: name, Line: name + " " + arg, Input: arg}
+		item := &Item{Kind: "tool", ID: id, Name: name, Line: name + " " + arg, Input: arg, Pending: true}
 		pending[id] = item
 		th.addItem(ts, item)
 	case "function_call_output", "custom_tool_call_output":
 		if item := pending[id]; item != nil {
+			item.Pending = false
 			item.Output = textOf(p["output"])
 			delete(pending, id)
 		}

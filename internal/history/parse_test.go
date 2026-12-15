@@ -104,6 +104,29 @@ func TestCodexDatabaseBranchAndMissingAncestor(t *testing.T) {
 	}
 }
 
+func TestReadUnmatchedToolCalls(t *testing.T) {
+	omp := &Thread{Entry: &Entry{}}
+	pending := make(map[string]*Item)
+	ompMessage(omp, time.Time{}, map[string]any{"role": "assistant", "content": []any{
+		map[string]any{"type": "toolCall", "id": "a", "name": "read", "arguments": map[string]any{"path": "done"}},
+		map[string]any{"type": "toolCall", "id": "b", "name": "read", "arguments": map[string]any{"path": "waiting"}},
+	}}, pending)
+	ompMessage(omp, time.Time{}, map[string]any{"role": "toolResult", "toolCallId": "a"}, pending)
+
+	codex := &Thread{Entry: &Entry{}}
+	parseCodexRows(codex, []map[string]any{
+		{"type": "response_item", "payload": map[string]any{"type": "function_call", "name": "read", "call_id": "a", "arguments": "done"}},
+		{"type": "response_item", "payload": map[string]any{"type": "function_call", "name": "read", "call_id": "b", "arguments": "waiting"}},
+		{"type": "response_item", "payload": map[string]any{"type": "function_call_output", "call_id": "a", "output": ""}},
+	})
+	for _, th := range []*Thread{omp, codex} {
+		out, err := Render("read", th, Options{})
+		if err != nil || !strings.Contains(out, "1 tool call: read") || !strings.Contains(out, "read waiting (no result)") || strings.Contains(out, "read done") {
+			t.Fatalf("wrong tool status: %v\n%s", err, out)
+		}
+	}
+}
+
 func TestAgyUnconfirmedEditsExcluded(t *testing.T) {
 	rows := []map[string]any{
 		{"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": []any{

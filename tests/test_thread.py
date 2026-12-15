@@ -470,7 +470,8 @@ class ClaudeTests(Base):
         self.assertIn('claude thread 11111111-2222-4333-8444-555555555555 — "Parser fix"', out)
         self.assertIn("USER: Please fix the parser bug", out)
         self.assertIn("· ✗ $ make test (exit 1)", out)
-        self.assertIn("edit /work/proj/src/parse.py", out)
+        self.assertIn("1 tool call: edit", out)
+        self.assertNotIn("edit /work/proj/src/parse.py", out)
         self.assertIn("USER (queued while busy): also update the docs", out)
         self.assertIn("[context compacted; summary:", out)
         self.assertNotIn("SECRET_TOKEN", out)  # tool output stays out of the default view
@@ -981,12 +982,27 @@ class BudgetTests(Base):
         self.claude(self.long_thread())
         code, out, _ = self.run_cli("read", CLAUDE_ID)
         self.assertEqual(code, 0)
-        self.assertLess(len(out), 21000)
+        self.assertLessEqual(len(out), 12000)
         for n in range(40):
-            self.assertIn(f"PROMPT{n:02d}", out)             # every prompt survives
-        self.assertIn("REPLY39 " + "detail " * 299, out)     # newest reply intact
-        self.assertIn("REPLY38 " + "detail " * 299, out)
-        self.assertIn("[trimmed to fit 20000 chars", out)
+            self.assertIn(f"PROMPT{n:02d}", out)
+        self.assertIn("PROMPT39 " + "please do the thing " * 29, out)
+        self.assertIn("REPLY39 " + "detail " * 299, out)
+        self.assertIn("[trimmed to fit 12000 chars", out)
+        self.assertIn("--since", out)
+
+    def test_larger_and_unlimited_read_budgets(self):
+        self.claude(self.long_thread(5))
+        for args in (("--budget", "20000"), ("--budget", "0"), ("--tools", "--budget", "0"), ("--full",)):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli("read", CLAUDE_ID, *args)
+                self.assertEqual(code, 0, err)
+                self.assertIn("REPLY00 " + "detail " * 299, out)
+                if "--tools" in args or "--full" in args:
+                    self.assertIn("$ echo 4", out)
+                else:
+                    self.assertIn("1 tool call: shell", out)
+                    self.assertNotIn("$ echo 4", out)
+                self.assertNotIn("[trimmed", out)
 
     def test_huge_newest_turn_is_thinned_in_the_middle(self):
         # One long autonomous turn: hundreds of short commentary + tool-call pairs (seen in real Codex threads).
@@ -1006,7 +1022,7 @@ class BudgetTests(Base):
         self.claude(rows)
         code, out, _ = self.run_cli("read", CLAUDE_ID)
         self.assertEqual(code, 0)
-        self.assertLessEqual(len(out), 20000)
+        self.assertLessEqual(len(out), 12000)
         for want in ("BIGPROMPT", "FINALREPLY all done", "STEP000", "STEP599", "skipped; find them with grep"):
             self.assertIn(want, out)
 
@@ -1031,11 +1047,17 @@ class BudgetTests(Base):
         code, out, _ = self.run_cli("read", CLAUDE_ID, "--after-turn", "5")
         self.assertIn("(no turns match)", out)
 
-    def test_outputs_flag(self):
+    def test_tool_detail_flags(self):
         self.claude()
-        code, out, _ = self.run_cli("read", CLAUDE_ID, "--turns", "1", "--outputs")
-        self.assertIn("SECRET_TOKEN", out)
-        self.assertIn("+x = 2", out)
+        for flag in ("--tools", "--outputs", "--full"):
+            with self.subTest(flag=flag):
+                code, out, err = self.run_cli("read", CLAUDE_ID, "--turns", "1", flag)
+                self.assertEqual(code, 0, err)
+                self.assertIn("edit /work/proj/src/parse.py", out)
+                self.assertIn("✗ $ make test (exit 1)", out)
+                self.assertNotIn("1 tool call: edit", out)
+                self.assertEqual("SECRET_TOKEN" in out, flag != "--tools")
+                self.assertEqual("+x = 2" in out, flag != "--tools")
 
     def test_parse_turns(self):
         self.claude(self.long_thread(10))

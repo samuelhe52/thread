@@ -9,7 +9,7 @@ description: "Read, find, launch, steer, wait on and stop Claude Code, Codex and
 
 A pasted ID is a request to read that session, even without accompanying text. Use `thread read ID` rather than searching session stores or writing a parser. Read independent IDs in parallel. A full ID, unique prefix, link, transcript path or title works.
 
-`read` output is already capped at 20k characters, so don't pipe it through `head` or `tail`. To recover trimmed material, use the commands in its footer instead of raising the budget.
+`read` is capped at 12k characters by default, so don't pipe it through `head` or `tail`. Use the footer commands to recover trimmed material.
 
 | Need | Command |
 |---|---|
@@ -17,6 +17,7 @@ A pasted ID is a request to read that session, even without accompanying text. U
 | Recent history | `thread list --since 2d` |
 | Locate a conversation | `thread find 'phrase' --since 7d` (`--in all` includes tool output) |
 | Turn index | `thread meta ID` |
+| Individual tool calls | `thread read ID --tools` |
 | One turn, results and patches | `thread read ID --turns 5 --outputs` |
 | Latest turns | `thread read ID --turns -3` |
 | Evidence for a claim | `thread grep ID 'PATTERN'` (`-i`, `--in outputs`) |

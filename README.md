@@ -6,7 +6,7 @@ It is a single executable with no other dependencies. Reading and searching hist
 
 ## Why
 
-Agents asked to read a pasted session id used to take a median of 3 tool calls and 16.8k characters per read: they searched for the file, wrote a one-off parser, and often re-read output that had spilled. On the same 172 historical reads, `thread read` returns at most 20k characters in one call, 2.6M characters in total against the 5.5M those agents pulled in.
+Across 172 historical reads, agents given a session ID used a median of 3 tool calls and 16.8k characters per read. They searched for the file, wrote a one-off parser, and often re-read output that had spilled. `thread read` gives them a first look in one call, capped at 12k characters by default.
 
 ## Install
 
@@ -35,7 +35,8 @@ Restart the agent to discover the skill.
 ## Usage
 
 ```sh
-thread read 019ae7c2                      # header, every prompt, assistant text, one line per tool call (≤20k chars)
+thread read 019ae7c2                      # messages and tool counts (≤12k chars)
+thread read 019ae7c2 --tools              # individual calls without their output
 thread read 019ae7c2 --turns 5 --outputs  # one turn with tool output and diffs
 thread read 019ae7c2 --since 2026-12-06T10:02:11Z   # only what happened after a previous read
 thread meta 019ae7c2                      # header plus one line per turn
@@ -136,7 +137,11 @@ Counts come from the selected transcripts, not billing data. With no IDs, `usage
 
 ### What `read` shows
 
-`read` prints a session header, every turn's messages with one line per tool call, and a footer. Over budget, it shortens older material first; the footer lists commands to recover what was trimmed and to pick up new activity later.
+`read` groups successful tool calls by turn and lists failed and pending calls individually. Use `--tools` for individual calls, `--outputs` to include their results and diffs, or `--full` for all of that without clipping.
+
+When space runs short, `read` prioritizes the latest prompt and reply. The footer shows how to recover trimmed material and pick up new activity later. Use `--budget 20000` for a longer view or `--budget 0` for no total limit.
+
+See the [read benchmarks](BENCHMARKS.md) for how the default affects token use and which details survive trimming.
 
 ### Live sessions
 

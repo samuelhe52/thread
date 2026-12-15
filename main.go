@@ -23,7 +23,7 @@ import (
 const help = `Usage: thread COMMAND [options]
 
 Read and discover (Claude, Codex, OMP, Antigravity):
-  read REF           Compact transcript, newest turns preserved
+  read REF           Compact transcript, latest prompt and reply prioritized
   meta REF           Session header and turn index
   changes REF        Files changed through tools; --diff for patches
   grep REF PATTERN   Search messages, tools, results and patches
@@ -155,26 +155,23 @@ func historyCmd(ctx context.Context, cmd string, args []string) error {
 	if cmd == "grep" || cmd == "find" {
 		f.StringVar(&o.Scope, "in", "", "comma list: user,assistant,tools,outputs,diffs or all")
 	}
-	if cmd == "changes" || cmd == "read" || cmd == "grep" {
-		limit := 20000
-		if cmd == "grep" {
-			limit = 15000
-		}
-		f.IntVar(&o.Budget, "budget", limit, "character budget, 0 for unlimited")
-	}
 	switch cmd {
 	case "read":
+		f.IntVar(&o.Budget, "budget", 12000, "character budget, 0 for unlimited")
 		f.StringVar(&o.Turns, "turns", "", "turns to include: 5, 3-7, -3, 4- or comma list")
 		f.IntVar(&o.Tail, "tail", 0, "last N turns")
 		f.IntVar(&o.AfterTurn, "after-turn", 0, "only turns after N")
 		f.StringVar(&o.Roles, "roles", "", "comma list of user,assistant,tools")
-		f.BoolVar(&o.Outputs, "outputs", false, "include tool outputs and diffs")
+		f.BoolVar(&o.Tools, "tools", false, "show individual tool calls instead of per-turn counts")
+		f.BoolVar(&o.Outputs, "outputs", false, "include individual tool calls, outputs and diffs")
 		f.IntVar(&o.ItemChars, "item-chars", 2000, "per-item clip")
 		f.BoolVar(&o.Full, "full", false, "unclipped outputs, no budget")
 	case "changes":
+		f.IntVar(&o.Budget, "budget", 20000, "character budget, 0 for unlimited")
 		f.BoolVar(&o.Diff, "diff", false, "include patches")
 		f.IntVar(&o.ItemChars, "item-chars", 3000, "per-diff clip")
 	case "grep":
+		f.IntVar(&o.Budget, "budget", 15000, "character budget, 0 for unlimited")
 		f.BoolVarP(&o.IgnoreCase, "ignore-case", "i", false, "case-insensitive")
 		f.BoolVarP(&o.FixedStrings, "fixed-strings", "F", false, "match a literal instead of a Go regular expression")
 		f.IntVarP(&o.Context, "context", "C", 160, "context characters each side")

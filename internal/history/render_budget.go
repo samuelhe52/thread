@@ -2,27 +2,24 @@ package history
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
 type readBlock struct {
-	turn                     int
-	kind, text               string
-	tools                    []*Item
-	last, dropped, collapsed bool
-	length                   int
-	original                 string
-	originalLen, cut         int
-	messages, calls          int // counts on a skipped-middle marker
+	turn          int
+	kind, text    string
+	tools         []*Item
+	last, dropped bool
+	length        int
+	original      string
+	originalLen   int
 }
 
 type readBody struct {
-	cwd     string
 	blocks  []readBlock
-	protect int // first block of the newest two selected turns
+	protect int // first block of the newest selected turn
 	size    int // visible runes, including a separator per block
 	trimmed []string
 }
@@ -45,10 +42,8 @@ func (body *readBody) drop(b *readBlock) {
 }
 
 func (body *readBody) marker(b *readBlock, text string) {
-	if b.dropped {
-		body.size += b.length + 1
-		b.dropped = false
-	}
+	body.size += b.length + 1
+	b.dropped = false
 	b.kind = "omitted"
 	body.replace(b, text)
 }
@@ -67,14 +62,46 @@ func (body *readBody) writeTo(out *strings.Builder) {
 	}
 }
 
-// Each step runs oldest first and stops as soon as the body fits. A zero limit
-// drops the matching block; a positive limit cuts from its original text, so a
-// later step won't shorten the truncation marker or count it as omitted content.
-func (body *readBody) fit(avail int) {
-	if body.size <= avail {
-		return
+// Fall back to per-turn counts when an explicit tool listing doesn't fit.
+// Failed and pending calls stay in chronological order outside the count.
+func (body *readBody) summarizeTools(turns []selectedTurn, avail int) {
+	n := 0
+	for _, t := range turns {
+		if body.size <= avail {
+			return
+		}
+		first, size := -1, 0
+		for n < len(body.blocks) && body.blocks[n].turn == t.Index {
+			b := &body.blocks[n]
+			if b.kind == "tools" {
+				if first < 0 {
+					first = n
+				}
+				size += b.length + 1
+			}
+			n++
+		}
+		if first < 0 {
+			continue
+		}
+		summary := renderToolSummary(t.items)
+		if utf8.RuneCountInString(summary)+1 >= size {
+			continue
+		}
+		body.replace(&body.blocks[first], summary)
+		for j := first + 1; j < n; j++ {
+			if b := &body.blocks[j]; b.kind == "tools" {
+				body.drop(b)
+			}
+		}
+		body.mark("tool calls summarized")
 	}
-	old := body.blocks[:body.protect]
+}
+
+// Each step runs oldest first and stops as soon as the body fits. Always cut
+// from the original message, not from a previous truncation marker.
+func (body *readBody) fit(avail int) {
+	old, latest := body.blocks[:body.protect], body.blocks[body.protect:]
 	step := func(blocks []readBlock, kind string, last bool, limit int, label string) {
 		for n := range blocks {
 			if body.size <= avail {
@@ -84,179 +111,136 @@ func (body *readBody) fit(avail int) {
 			if b.dropped || b.kind != kind || b.last != last {
 				continue
 			}
-			switch {
-			case limit == 0:
+			if limit == 0 {
 				body.drop(b)
-			case kind == "tools":
-				if b.collapsed {
+			} else {
+				if b.length <= limit+40 {
 					continue
 				}
-				body.replace(b, renderToolSummary(b.tools, body.cwd))
-				b.collapsed = true
-			default:
-				if b.cut == 0 {
+				if b.originalLen == 0 {
 					b.original, b.originalLen = b.text, b.length
 				}
-				if b.originalLen <= limit+40 || b.cut != 0 && b.cut <= limit {
-					continue
-				}
-				prefix := strings.TrimRightFunc(renderPrefix(b.original, limit), unicode.IsSpace)
-				body.replace(b, prefix+fmt.Sprintf(" …[+%d chars]", b.originalLen-limit))
-				b.cut = limit
+				keep := max(limit, b.length-(body.size-avail)-24)
+				prefix := strings.TrimRightFunc(renderPrefix(b.original, keep), unicode.IsSpace)
+				body.replace(b, prefix+fmt.Sprintf(" …[+%d chars]", b.originalLen-keep))
 			}
 			body.mark(label)
 		}
 	}
-	step(old, "tools", false, 1, "tool calls summarized")
-	step(old, "assistant", false, 200, "intermediate assistant messages shortened")
-	step(old, "assistant", true, 600, "final replies shortened")
-	step(old, "user", false, 800, "user messages shortened")
-	step(old, "tools", false, 0, "tool summaries dropped")
-	step(old, "assistant", false, 0, "intermediate assistant messages dropped")
+	step(body.blocks, "assistant", false, 200, "progress messages shortened")
+	step(body.blocks, "note", false, 300, "notes shortened")
+	if body.size > avail {
+		body.thinNewest(latest, avail)
+	}
+	step(old, "tools", false, 0, "tool calls dropped")
+	step(old, "assistant", false, 0, "progress messages dropped")
 	step(old, "note", false, 0, "notes dropped")
-	step(old, "assistant", true, 160, "final replies cut to a line")
-	step(old, "user", false, 240, "user messages cut to a line")
-	step(body.blocks, "tools", false, 1, "tool calls summarized")
-	step(old, "assistant", true, 0, "old replies dropped")
-	step(old, "user", false, 120, "old prompts cut to 120 chars")
+	step(old, "assistant", true, 600, "older replies shortened")
+	step(old, "flagged", false, 0, "failed or pending calls dropped")
+	step(body.blocks, "user", false, 800, "user messages shortened")
+	step(old, "assistant", true, 160, "older replies cut to a line")
+	step(body.blocks, "user", false, 240, "user messages cut to a line")
+	step(old, "assistant", true, 0, "older replies dropped")
+	step(body.blocks, "user", false, 64, "older prompts shortened")
 	if body.size > avail {
 		body.omitOldTurns(avail)
 	}
-	step(body.blocks, "assistant", false, 300, "intermediate assistant messages shortened")
-	step(body.blocks, "note", false, 300, "notes shortened")
+	step(latest, "tools", false, 0, "tool calls dropped")
+	step(latest, "note", false, 0, "notes dropped")
+	step(latest, "assistant", false, 0, "progress messages dropped")
+	step(latest, "flagged", false, 0, "failed or pending calls dropped")
+	step(latest, "user", false, 0, "earlier prompts dropped")
 	if body.size > avail {
-		body.thinNewest(avail)
-	}
-	if body.size > avail {
-		body.cutLongest(avail)
+		body.fitExchange(latest, avail)
 	}
 }
 
 func (body *readBody) omitOldTurns(avail int) {
 	var omitted []int
-	var marker *readBlock
-	for n := 0; n < body.protect && body.size > avail; {
-		start := n
-		turn := body.blocks[start].turn
+	for n := 0; n < body.protect && body.size+100 > avail; {
+		turn := body.blocks[n].turn
+		omitted = append(omitted, turn)
 		for n < body.protect && body.blocks[n].turn == turn {
+			if !body.blocks[n].dropped {
+				body.drop(&body.blocks[n])
+			}
 			n++
 		}
-		if body.blocks[start].dropped || body.blocks[start].kind == "omitted" {
+	}
+	if len(omitted) > 0 {
+		span := renderSpan(omitted)
+		body.mark("older turns omitted")
+		body.marker(&body.blocks[0], fmt.Sprintf("[turns %s omitted to fit; read them with --turns %s]", span, span))
+	}
+}
+
+// Keep both ends of a long autonomous turn's progress trail.
+func (body *readBody) thinNewest(latest []readBlock, avail int) {
+	progress := func(b *readBlock) bool {
+		return !b.dropped && !b.last && (b.kind == "note" || b.kind == "assistant")
+	}
+	end, tail := len(latest), 0
+	for end > 0 && tail < 8 {
+		end--
+		if progress(&latest[end]) {
+			tail++
+		}
+	}
+	var marker *readBlock
+	seen := 0
+	for n := range latest[:end] {
+		b := &latest[n]
+		if !progress(b) {
+			continue
+		}
+		seen++
+		if seen <= 2 {
 			continue
 		}
 		if marker == nil {
-			marker = &body.blocks[start]
+			marker = b
 		}
-		omitted = append(omitted, turn)
-		for j := start; j < n; j++ {
-			if !body.blocks[j].dropped {
-				body.drop(&body.blocks[j])
-			}
+		body.drop(b)
+		if body.size+100 <= avail {
+			break
 		}
 	}
 	if marker != nil {
-		span := renderSpan(omitted)
-		body.mark("turns " + span + " omitted")
-		body.marker(marker, fmt.Sprintf("[turns %s omitted to fit; read them with --turns %s]", span, span))
+		body.marker(marker, fmt.Sprintf("  [… %s skipped; find them with grep, or read with --turns %d --budget 0]", renderPlural(seen-2, "message"), latest[0].turn))
+		body.mark("middle of latest turn skipped")
 	}
 }
 
-// Thin a single long autonomous turn without losing either end of its progress
-// trail, any prompt (including steering), or its last assistant reply.
-func (body *readBody) thinNewest(avail int) {
-	var thinned []int
-	for n := body.protect; n < len(body.blocks) && body.size > avail; {
-		turn := body.blocks[n].turn
-		var mids []*readBlock
-		var marker *readBlock
-		for n < len(body.blocks) && body.blocks[n].turn == turn {
-			b := &body.blocks[n]
-			n++
-			if b.dropped || b.last {
-				continue
-			}
-			switch b.kind {
-			case "omitted":
-				marker = b
-			case "tools", "note", "assistant":
-				mids = append(mids, b)
-			}
-		}
-		if len(mids) <= 10 {
+// Only the latest prompt and reply remain. Split the space between them,
+// giving any unused share to the longer message and retaining both ends.
+func (body *readBody) fitExchange(latest []readBlock, avail int) {
+	var shorter, longer *readBlock
+	for n := range latest {
+		b := &latest[n]
+		if !b.last {
 			continue
 		}
-		if marker == nil {
-			marker = mids[2]
-		}
-		for _, b := range mids[2 : len(mids)-8] {
-			body.drop(b)
-			if b.kind == "assistant" {
-				marker.messages++
-			}
-			marker.calls += len(b.tools)
-			if body.size <= avail {
-				break
-			}
-		}
-		var parts []string
-		if marker.messages > 0 {
-			parts = append(parts, renderPlural(marker.messages, "progress message"))
-		}
-		if marker.calls > 0 {
-			parts = append(parts, renderPlural(marker.calls, "tool call"))
-		}
-		if len(parts) == 0 {
-			parts = append(parts, "notes")
-		}
-		body.marker(marker, fmt.Sprintf("  [… %s skipped; find them with grep, or read them with --turns %d --budget 60000]", strings.Join(parts, " and "), turn))
-		thinned = append(thinned, turn)
-	}
-	if len(thinned) != 0 {
-		label := "turn"
-		if len(thinned) > 1 {
-			label = "turns"
-		}
-		body.mark("the middle of " + label + " " + renderSpan(thinned) + " skipped")
-	}
-}
-
-func (b *readBlock) cutRank() int {
-	switch b.kind {
-	case "tools":
-		return 0
-	case "note":
-		return 1
-	case "assistant":
-		if b.last {
-			return 3
-		}
-		return 2
-	case "user":
-		return 4
-	}
-	return -1
-}
-
-func (body *readBody) cutLongest(avail int) {
-	var candidates []*readBlock
-	for n := range body.blocks {
-		b := &body.blocks[n]
-		if !b.dropped && b.length > 500 && b.cutRank() >= 0 {
-			candidates = append(candidates, b)
+		if longer == nil || b.length > longer.length {
+			shorter, longer = longer, b
+		} else {
+			shorter = b
 		}
 	}
-	slices.SortStableFunc(candidates, func(a, b *readBlock) int {
-		if rank := a.cutRank() - b.cutRank(); rank != 0 {
-			return rank
+	if longer == nil {
+		return
+	}
+	cut := func(b *readBlock, space int) {
+		// Leave room for renderClipMid's character count.
+		body.replace(b, renderClipMid(b.text, max(0, space-32)))
+		body.mark("latest messages cut in the middle")
+	}
+	if shorter != nil {
+		half := (shorter.length + longer.length - (body.size - avail)) / 2
+		if shorter.length > half {
+			cut(shorter, half)
 		}
-		return b.length - a.length
-	})
-	for _, b := range candidates {
-		if body.size <= avail {
-			break
-		}
-		keep := max(400, b.length-(body.size-avail)-100)
-		body.replace(b, renderClipMid(b.text, keep))
-		body.mark("long blocks in the newest turns cut in the middle")
+	}
+	if body.size > avail {
+		cut(longer, longer.length-(body.size-avail))
 	}
 }

@@ -110,8 +110,8 @@ func renderMore(n int) string {
 	return fmt.Sprintf(" · +%d more", n)
 }
 
-func renderRelated(related []Relation) string {
-	shown := related[:min(len(related), 8)]
+func renderRelated(related []Relation, limit int) string {
+	shown := related[:min(len(related), limit)]
 	entries := make(map[string]*Entry, len(shown))
 	for _, r := range shown {
 		entries[r.ID] = nil
@@ -136,7 +136,7 @@ func renderRelated(related []Relation) string {
 	return "related threads: " + strings.Join(parts, " · ") + renderMore(len(related)-len(shown))
 }
 
-func renderHeader(th *Thread, filesLimit int) string {
+func renderHeader(th *Thread, listLimit int) string {
 	var users, tools, failed int
 	for _, turn := range th.Turns {
 		for _, i := range turn.Items {
@@ -178,21 +178,22 @@ func renderHeader(th *Thread, filesLimit int) string {
 	}
 	if files := changedFiles(th); len(files) > 0 {
 		fmt.Fprintf(&out, "\nfiles changed (%d): ", len(files))
-		for n, f := range files[:min(len(files), filesLimit)] {
+		for n, f := range files[:min(len(files), listLimit)] {
 			if n > 0 {
 				out.WriteString(" · ")
 			}
 			fmt.Fprintf(&out, "%s (%s)", Rel(f.path, th.Cwd), f.opCounts())
 		}
-		out.WriteString(renderMore(len(files) - filesLimit))
+		out.WriteString(renderMore(len(files) - listLimit))
 	}
 	if len(th.Related) != 0 {
 		out.WriteByte('\n')
-		out.WriteString(renderRelated(th.Related))
+		out.WriteString(renderRelated(th.Related, min(8, listLimit)))
 	}
 	if n := len(th.Attachments); n != 0 {
 		fmt.Fprintf(&out, "\nimages and attachments (%d): ", n)
-		for idx, a := range th.Attachments[:min(n, 6)] {
+		shown := th.Attachments[:min(n, 6, listLimit)]
+		for idx, a := range shown {
 			if idx != 0 {
 				out.WriteString(" · ")
 			}
@@ -202,7 +203,7 @@ func renderHeader(th *Thread, filesLimit int) string {
 			}
 			fmt.Fprintf(&out, "turn %d: %s", a.Turn, what)
 		}
-		out.WriteString(renderMore(n - 6))
+		out.WriteString(renderMore(n - len(shown)))
 	}
 	if len(th.PRs) > 0 {
 		fmt.Fprintf(&out, "\nPRs: %s", strings.Join(renderUnique(th.PRs), " · "))

@@ -211,61 +211,61 @@ func renderTools(items []*Item, outputs bool, itemChars int) string {
 	return out.String()
 }
 
-func renderToolSummary(items []*Item, cwd string) string {
+func summarizedTool(i *Item) bool {
+	return i.Kind == "tool" && !i.Failed && !i.Pending
+}
+
+func renderToolSummary(items []*Item) string {
 	var names renderCounts
-	var failed int
-	var files []string
-	seen := make(map[string]bool)
+	var calls int
 	for _, item := range items {
+		if !summarizedTool(item) {
+			continue
+		}
+		calls++
 		name := "shell"
 		if !strings.HasPrefix(item.Line, "$ ") {
 			prefix, _, _ := strings.Cut(item.Line, " ")
 			name = strings.ToLower(first(item.Name, prefix, "tool"))
 		}
 		names.add(name)
-		if item.Failed {
-			failed++
-		}
-		for _, f := range item.Files {
-			path := Rel(f.Path, cwd)
-			if !seen[path] {
-				seen[path] = true
-				files = append(files, path)
-			}
-		}
 	}
-	line := "  · " + renderPlural(len(items), "tool call") + ": " + names.format(6)
-	if failed != 0 {
-		line += fmt.Sprintf(" [%d failed]", failed)
-	}
-	if len(files) > 0 {
-		line += " — changed " + strings.Join(files[:min(len(files), 4)], ", ")
-		if len(files) > 4 {
-			line += fmt.Sprintf(" +%d more", len(files)-4)
-		}
-	}
-	return Clip1(line, 400)
+	return "  · " + renderPlural(calls, "tool call") + ": " + Clip1(names.format(6), 160)
 }
 
-func buildReadBody(turns []selectedTurn, cwd string, opts Options) *readBody {
-	body := &readBody{cwd: cwd}
+func buildReadBody(turns []selectedTurn, opts Options) *readBody {
+	body := &readBody{}
 	for n, t := range turns {
-		if n == len(turns)-2 {
+		if n == len(turns)-1 {
 			body.protect = len(body.blocks)
 		}
 		body.add(t.Index, "head", renderTurnHeading(t), nil)
-		lastReply := -1
+		lastPrompt, lastReply := -1, -1
+		summarized := false
 		for j := 0; j < len(t.items); j++ {
 			i := t.items[j]
 			switch i.Kind {
 			case "tool":
+				if !summarizedTool(i) {
+					call := t.items[j : j+1]
+					body.add(t.Index, "flagged", renderTools(call, opts.Outputs, opts.ItemChars), call)
+					continue
+				}
+				if !opts.Tools {
+					if !summarized {
+						body.add(t.Index, "tools", renderToolSummary(t.items), nil)
+						summarized = true
+					}
+					continue
+				}
 				start := j
-				for j+1 < len(t.items) && t.items[j+1].Kind == "tool" {
+				for j+1 < len(t.items) && summarizedTool(t.items[j+1]) {
 					j++
 				}
 				group := t.items[start : j+1]
 				body.add(t.Index, "tools", renderTools(group, opts.Outputs, opts.ItemChars), group)
 			case "user":
+				lastPrompt = len(body.blocks)
 				body.add(t.Index, "user", renderUser(i), nil)
 			case "assistant":
 				lastReply = len(body.blocks)
@@ -273,6 +273,9 @@ func buildReadBody(turns []selectedTurn, cwd string, opts Options) *readBody {
 			default:
 				body.add(t.Index, "note", i.Text, nil)
 			}
+		}
+		if n == len(turns)-1 && lastPrompt >= 0 {
+			body.blocks[lastPrompt].last = true
 		}
 		if lastReply >= 0 {
 			body.blocks[lastReply].last = true
@@ -285,7 +288,13 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 	if opts.Full {
 		opts.Outputs, opts.ItemChars, opts.Budget = true, -1, 0
 	}
-	head := renderHeader(th, 15)
+	opts.Tools = opts.Tools || opts.Outputs
+	budget := opts.Budget
+	listLimit := 15
+	if budget > 0 {
+		listLimit = 3
+	}
+	head := renderHeader(th, listLimit)
 	var newest time.Time
 	for _, t := range th.Turns {
 		if t.End.After(newest) {
@@ -295,18 +304,35 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 	if newest.IsZero() {
 		newest = th.Updated
 	}
-	hint := fmt.Sprintf("more: thread read %[1]s --turns N (whole turn; add --outputs for tool output) · thread grep %[1]s PATTERN · thread changes %[1]s --diff\nnew activity later: thread read %[1]s --since %[2]s", th.ID, first(renderISO(newest), "None"))
-	body := buildReadBody(turns, th.Cwd, opts)
-	budget := opts.Budget
-	var avail int
-	if budget != 0 {
-		avail = max(budget-utf8.RuneCountInString(head)-utf8.RuneCountInString(hint)+1-400, 2000)
+	hint := fmt.Sprintf("more: thread read %[1]s --turns N [--tools | --outputs] · thread grep %[1]s PATTERN · thread changes %[1]s --diff\nnew activity later: thread read %[1]s --since %[2]s", th.ID, first(renderISO(newest), "None"))
+	body := buildReadBody(turns, opts)
+	if len(turns) == 0 {
+		message := "(no messages)"
+		if opts.Turns != "" || !opts.Since.IsZero() || opts.AfterTurn > 0 || opts.Tail != 0 {
+			message = "(no turns match)"
+		}
+		body.add(0, "note", message, nil)
+	}
+	const trimNotice = 180
+	if budget > 0 {
+		// Include the separators and CLI newline. Don't reserve space for a
+		// trimming notice when the complete transcript already fits.
+		avail := budget - utf8.RuneCountInString(hint) - 8
+		headSize := utf8.RuneCountInString(head)
+		if body.size+headSize > avail && headSize > budget/4+32 {
+			head = renderClipMid(head, budget/4)
+			headSize = utf8.RuneCountInString(head)
+		}
+		avail -= headSize
+		if body.size > avail {
+			avail -= trimNotice
+		}
 		if opts.Outputs {
 			chars := opts.ItemChars
 			for body.size > avail && chars > 120 {
 				chars = max(120, chars*2/5)
 				for n := range body.blocks {
-					if b := &body.blocks[n]; b.kind == "tools" {
+					if b := &body.blocks[n]; len(b.tools) != 0 {
 						body.replace(b, renderTools(b.tools, true, chars))
 					}
 				}
@@ -315,52 +341,33 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 				body.mark(fmt.Sprintf("tool output clipped to %d chars each", chars))
 			}
 		}
-		body.fit(avail)
-	}
-	for pass := 0; ; pass++ {
-		var out strings.Builder
-		out.WriteString(head)
-		out.WriteString("\n\n")
-		if len(turns) == 0 {
-			if opts.Turns != "" || !opts.Since.IsZero() || opts.AfterTurn > 0 || opts.Tail != 0 {
-				out.WriteString("(no turns match)")
-			} else {
-				out.WriteString("(no messages)")
+		if len(turns) > 0 && body.size > avail {
+			if opts.Tools {
+				body.summarizeTools(turns, avail)
 			}
-		} else {
-			body.writeTo(&out)
-		}
-		out.WriteString("\n\n---\n")
-		if len(body.trimmed) > 0 {
-			fmt.Fprintf(&out, "[trimmed to fit %d chars, oldest turns first: ", budget)
-			shown := body.trimmed
-			if len(shown) > 3 {
-				out.WriteString("…; ")
-				shown = shown[len(shown)-3:]
-			}
-			out.WriteString(strings.Join(shown, "; "))
-			if len(turns) < 2 {
-				out.WriteString(". The newest turn is")
-			} else {
-				out.WriteString(". The newest two turns are")
-			}
-			out.WriteString(" intact unless noted.]\n")
-		}
-		out.WriteString(hint)
-		if pass == 3 || budget == 0 || len(turns) == 0 {
-			return out.String()
-		}
-		over := utf8.RuneCountInString(out.String()) - budget
-		if over <= 0 {
-			return out.String()
-		}
-		prev := body.size
-		avail = max(avail-over-50, 500)
-		body.fit(avail)
-		if body.size == prev {
-			return out.String()
+			body.fit(avail)
 		}
 	}
+	var out strings.Builder
+	out.WriteString(head)
+	out.WriteString("\n\n")
+	body.writeTo(&out)
+	out.WriteString("\n\n---\n")
+	if len(body.trimmed) > 0 {
+		shown := body.trimmed
+		if len(shown) > 3 {
+			shown = shown[len(shown)-3:]
+		}
+		notice := fmt.Sprintf("[trimmed to fit %d chars: %s]", budget, strings.Join(shown, "; "))
+		out.WriteString(Clip1(notice, trimNotice-1))
+		out.WriteByte('\n')
+	}
+	out.WriteString(hint)
+	if budget > 0 && out.Len() >= budget {
+		// Tiny explicit budgets may not even fit the header and footer.
+		return renderPrefix(out.String(), budget-1)
+	}
+	return out.String()
 }
 
 func (body *readBody) mark(label string) {
