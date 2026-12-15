@@ -207,14 +207,18 @@ func start(ctx context.Context, r control.Request) (control.Result, error) {
 	defer cancel()
 	v, err := exchange(boot, conn, r)
 	if err != nil {
-		return nil, err
+		return v.Result, err
 	}
 	if r.Wait > 0 {
 		id, ok := v.Result["threadId"].(string)
 		if !ok || id == "" {
 			return nil, errors.New("OMP did not report a session id")
 		}
-		return Run(ctx, control.Request{Command: "wait", ID: id, Wait: r.Wait})
+		result, err := Run(ctx, control.Request{Command: "wait", ID: id, Wait: r.Wait})
+		if err != nil {
+			return v.Result, err
+		}
+		return result, nil
 	}
 	return v.Result, nil
 }

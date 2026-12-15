@@ -42,9 +42,9 @@ func (m model) selector() string {
 }
 
 type sessionState struct {
-	SessionID, SessionName, ThinkingLevel string
-	Model                                 model
-	IsSettled                             *bool
+	SessionID, SessionName, SessionFile, ThinkingLevel string
+	Model                                              model
+	IsSettled                                          *bool
 }
 
 type frame struct {
@@ -233,10 +233,13 @@ func (p *rpc) read(observe func(frame)) error {
 			ch := p.pending[f.ID]
 			delete(p.pending, f.ID)
 			p.mu.Unlock()
+			// Deliver prompt acknowledgements to the monitor even if the
+			// waiting client is cancelled at the same time as this response.
+			if observe != nil && strings.HasPrefix(f.ID, "turn-") {
+				observe(f)
+			}
 			if ch != nil {
 				ch <- f
-			} else if !f.Success && observe != nil {
-				observe(f)
 			}
 		case "extension_ui_request":
 			// Never implicitly authorize an interactive operation.
@@ -260,6 +263,8 @@ func (p *rpc) send(command control.Result) error {
 	return json.NewEncoder(p.in).Encode(command)
 }
 
+var errUnconfirmed = errors.New("OMP submission outcome unknown; inspect status before retrying")
+
 func (p *rpc) call(ctx context.Context, command string, args control.Result, dest any) error {
 	if args == nil {
 		args = control.Result{}
@@ -281,21 +286,30 @@ func (p *rpc) call(ctx context.Context, command string, args control.Result, des
 	if err := p.send(args); err != nil {
 		return err
 	}
+	// After a successful write, losing the caller is not native rejection.
+	unconfirmed := func(err error) error {
+		if command == "prompt" {
+			return errors.Join(errUnconfirmed, err)
+		}
+		return err
+	}
 	select {
 	case f := <-ch:
 		if !f.Success {
 			return fmt.Errorf("omp %s: %s", command, f.failure())
 		}
 		if dest != nil && len(f.Data) > 0 {
-			return json.Unmarshal(f.Data, dest)
+			if err := json.Unmarshal(f.Data, dest); err != nil {
+				return unconfirmed(err)
+			}
 		}
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return unconfirmed(ctx.Err())
 	case <-p.done:
 		return p.err
 	case <-time.After(45 * time.Second):
-		return fmt.Errorf("timed out waiting for OMP %s response", command)
+		return unconfirmed(fmt.Errorf("timed out waiting for OMP %s response", command))
 	}
 }
 

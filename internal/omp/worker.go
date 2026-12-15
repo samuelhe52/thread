@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/samuelhe52/thread/internal/control"
+	"github.com/samuelhe52/thread/internal/history"
 )
 
 type worker struct {
@@ -45,6 +46,11 @@ func (w *worker) initialize(ctx context.Context, r control.Request) error {
 	if !*state.IsSettled {
 		return errors.New("new OMP session is already busy")
 	}
+	if r.Profile != "" && state.SessionFile != "" {
+		if err := history.RememberOMPProfile(state.SessionID, state.SessionFile); err != nil {
+			return fmt.Errorf("index OMP profile: %w", err)
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.target = control.Target{Agent: "omp", ID: state.SessionID, Cwd: r.Cwd, Name: state.SessionName, Model: state.Model.selector(), Effort: state.ThinkingLevel, PID: w.rpc.cmd.Process.Pid, Updated: time.Now(), Status: "idle"}
@@ -67,19 +73,18 @@ func (w *worker) prompt(ctx context.Context, r control.Request) (control.Result,
 	}
 	t := w.begin()
 	w.mu.Unlock()
-	var ack struct{ AgentInvoked *bool }
-	err := w.rpc.call(ctx, "prompt", control.Result{"id": t.id, "message": r.Message}, &ack)
+	err := w.rpc.call(ctx, "prompt", control.Result{"id": t.id, "message": r.Message}, nil)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err != nil {
+		if errors.Is(err, errUnconfirmed) {
+			return w.snapshot(t), err
+		}
 		if t == w.current && !t.invoked && t.active() {
 			t.failure = err.Error()
 			w.finish("failed")
 		}
 		return nil, err
-	}
-	if ack.AgentInvoked != nil && !*ack.AgentInvoked && t == w.current && !t.invoked {
-		w.finish("completed")
 	}
 	out := w.snapshot(t)
 	if r.Command == "queue" {
@@ -257,12 +262,12 @@ func Serve(args []string) error {
 		return reply(boot, response{}, err)
 	}
 	out, err := w.prompt(startup, r)
-	if sendErr := reply(boot, response{Result: out}, err); sendErr != nil {
-		return sendErr
+	if err != nil && !errors.Is(err, errUnconfirmed) {
+		return reply(boot, response{Result: out}, err)
 	}
-	if err != nil {
-		return nil
-	}
+	// Once submitted, the worker belongs to the session, not the launcher.
+	// It remains discoverable even if the launcher closed the bootstrap socket.
+	_ = reply(boot, response{Result: out}, err)
 	boot.Close()
 	end()
 	go func() {

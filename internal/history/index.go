@@ -59,6 +59,25 @@ func agyEntry(folder string) *Entry {
 	return nil
 }
 
+// RememberOMPProfile links only sessions launched through thread, not every
+// transcript in the user's isolated profiles. The file can appear after launch.
+func RememberOMPProfile(id, path string) error {
+	if !uuidRE.MatchString(id) || !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
+		return errors.New("invalid OMP session ID or transcript path")
+	}
+	dir := filepath.Join(Home("omp"), "thread-profiles")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	link := filepath.Join(dir, id+".jsonl")
+	if err := os.Symlink(path, link); err != nil {
+		if existing, _ := os.Readlink(link); existing != path {
+			return err
+		}
+	}
+	return nil
+}
+
 // Index is an immutable, newest-first snapshot for the duration of one invocation.
 var Index = sync.OnceValue(func() []*Entry {
 	var out []*Entry
@@ -103,6 +122,13 @@ var Index = sync.OnceValue(func() []*Entry {
 	for _, p := range glob(Home("omp"), "sessions", "*", "*.jsonl") {
 		if m := ompFile.FindStringSubmatch(filepath.Base(p)); m != nil {
 			add("omp", m[1], p)
+		}
+	}
+	for _, link := range glob(Home("omp"), "thread-profiles", "*.jsonl") {
+		id := strings.TrimSuffix(filepath.Base(link), ".jsonl")
+		path, err := os.Readlink(link)
+		if err == nil && uuidRE.MatchString(id) && !Mtime(path).IsZero() {
+			add("omp", id, path)
 		}
 	}
 	for _, folder := range glob(Home("agy"), "brain", "*") {

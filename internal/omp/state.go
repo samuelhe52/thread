@@ -44,6 +44,7 @@ type monitor struct {
 	mu            sync.Mutex
 	target        control.Target
 	current, next *turn
+	latestReply   *turn
 	recent        []event
 	count         int
 }
@@ -145,6 +146,7 @@ func (m *monitor) observe(f frame) {
 		e.Text = text.String()
 		if e.Text != "" {
 			t.text = e.Text
+			m.latestReply = t
 		}
 		switch msg.StopReason {
 		case "aborted":
@@ -159,7 +161,10 @@ func (m *monitor) observe(f frame) {
 			t.failure = ""
 		}
 	case "command_output":
-		t.text, e.Text = f.Text, f.Text
+		if f.Text != "" {
+			t.text, e.Text = f.Text, f.Text
+			m.latestReply = t
+		}
 	case "tool_execution_start":
 		e.Tool, e.Text = f.ToolName, f.Intent
 		if e.Text == "" {
@@ -184,7 +189,22 @@ func (m *monitor) observe(f frame) {
 		if f.ID != t.id {
 			return
 		}
-		if f.Type == "response" || f.Status == "error" {
+		if f.Type == "response" {
+			if t.invoked {
+				return
+			}
+			if !f.Success {
+				t.failure = f.failure()
+				m.finish("failed")
+			} else {
+				var ack struct{ AgentInvoked *bool }
+				if json.Unmarshal(f.Data, &ack) == nil && ack.AgentInvoked != nil && !*ack.AgentInvoked {
+					m.finish("completed")
+				}
+			}
+			return
+		}
+		if f.Status == "error" {
 			t.failure = f.failure()
 			e.Text, e.Failed = t.failure, true
 		} else if f.Status == "aborted" {
@@ -192,7 +212,7 @@ func (m *monitor) observe(f frame) {
 		}
 		// A pre-dispatch failure or local command may never open a run,
 		// so no session_settled is owed in that case.
-		if f.Type == "prompt_result" && !t.invoked && f.SessionSettled && (!f.AgentInvoked || f.Status != "completed") {
+		if !t.invoked && f.SessionSettled && (!f.AgentInvoked || f.Status != "completed") {
 			m.record(e)
 			m.settle()
 			return
@@ -289,6 +309,12 @@ func (m *monitor) query(ctx context.Context, r control.Request) (control.Result,
 		}
 		out["events"], out["droppedEvents"] = m.events(cursor, end, 0, r.MaxEvents, r.Chars)
 	case "result", "wait":
+		// Keep liveness and activeTurnId tied to the worker, but attribute
+		// the latest reply to its actual turn even during a follow-up.
+		if r.Command == "result" && m.latestReply != nil {
+			t = m.latestReply
+			out["turnId"], out["turnStatus"] = t.id, t.status
+		}
 		out["text"] = nil
 		if t != nil {
 			if t.text != "" {

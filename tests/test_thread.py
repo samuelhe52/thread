@@ -583,6 +583,53 @@ class ControlTests(Base):
             f.write(f"#!{sys.executable}\nimport json, os, subprocess, sys\n{body}\n")
         os.chmod(path, 0o700)
 
+    def test_omp_profile_and_launcher_disconnect(self):
+        path = os.path.join(self.tmp, "profile", "sessions", "-work-omp", f"session_{OMP_ID}.jsonl")
+        write_jsonl(path, omp_rows())
+        exe = os.path.join(self.tmp, "omp-rpc")
+        with open(exe, "w") as f:
+            f.write(f'''#!{sys.executable}
+import json, os, socket, sys
+print(json.dumps(dict(type="ready")), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    state = dict(isSettled=True, sessionId="{OMP_ID}", sessionFile={path!r}, agentInvoked=False)
+    if req["type"] == "prompt":
+        with socket.create_connection(("127.0.0.1", int(os.environ["TEST_PORT"])), 2) as ready:
+            ready.recv(1)
+    print(json.dumps(dict(type="response", success=True, id=req["id"], data=state)), flush=True)
+''')
+        os.chmod(exe, 0o700)
+        with socket.socket() as ready:
+            ready.bind(("127.0.0.1", 0))
+            ready.settimeout(5)
+            ready.listen()
+            env = dict(os.environ, THREAD_OMP_BIN=exe, TEST_PORT=str(ready.getsockname()[1]))
+            for disconnect in (False, True):
+                client, child = socket.socketpair()
+                with self.subTest(disconnect=disconnect), client, child, subprocess.Popen(
+                        [binary, "_omp"], stdin=child, env=env) as proc:
+                    try:
+                        child.close()
+                        client.settimeout(5)
+                        req = dict(command="start", profile="work", message="go")
+                        client.sendall(json.dumps(req).encode() + b"\n")
+                        with ready.accept()[0] as prompt:
+                            # Native code has received the work but has not replied.
+                            if disconnect:
+                                client.close()
+                            prompt.sendall(b"1")
+                        if not disconnect:
+                            self.assertEqual(json.loads(client.recv(8192))["result"]["threadId"], OMP_ID)
+                        code, out, _ = self.run_cli("status", OMP_ID, "--agent", "omp")
+                        self.assertEqual(code, 0, out)
+                        self.assertEqual(self.run_cli("archive", OMP_ID, "--agent", "omp")[0], 0)
+                        self.assertEqual(proc.wait(timeout=5), 0)
+                        self.assertIn("Build script tidied.", json.dumps(self.read_session(OMP_ID)))
+                    finally:
+                        if proc.poll() is None:
+                            proc.terminate()
+
     def test_live_prefix_collides_with_history(self):
         self.claude()
         self.claude_cli(f'print(json.dumps([{{"sessionId": "{CLAUDE_ID2}"}}]))')
