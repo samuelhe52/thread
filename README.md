@@ -99,7 +99,9 @@ thread omp install --profile work   # named profile
 
 After updating `thread`, run `thread omp status` (add `--profile work` for a named profile). It checks the file without changing it. If `extensionStatus` is `stale`, rerun the matching install command and restart OMP. If the file is `current` but `thread status ID` reports a `stale` extension in a running terminal, just restart that terminal's OMP session.
 
-The extension lets local processes running as your user read live activity, submit prompts and interrupt work. Questions, approvals, settings changes and closing the session stay in the terminal. To disable it, remove the file at the printed path and restart OMP.
+The extension lets local processes running as your user read live activity, submit prompts and interrupt work. Questions, approvals, settings changes and closing the session stay in the terminal.
+
+To remove the extension, run `thread omp uninstall` (or `thread omp uninstall --profile work`). Restart OMP in any open terminals using that profile to disable foreground control. Managed workers and saved conversations are unaffected.
 
 Other running OMP sessions are read-only.
 

@@ -21,6 +21,6 @@ OMP wakes on background-job output or completion, and `wait` follows those wake-
 
 `thread omp status` checks the installed copy. `thread status ID` checks the version running in a connected terminal. If only the running version is stale, restart OMP.
 
-Install or upgrade only when the user asks. Run `thread omp install`, then restart OMP. Add `--profile NAME` to `omp status` and `omp install` for a named profile.
+Change the extension only when the user asks. Use `thread omp install` to install or upgrade and `thread omp uninstall` to remove it. Restart OMP in affected terminals after either change. All three extension commands accept `--profile NAME`.
 
 `queue` waits for the user's work too. `stop` interrupts without closing the terminal. Model and effort overrides, `archive` and `--kill-processes` are unsupported. Questions and approvals must be answered in the original terminal.
