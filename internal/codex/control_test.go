@@ -61,7 +61,14 @@ func daemon(t *testing.T, handler func(string, object) (object, []object)) strin
 					return
 				}
 			}
-			if ws.WriteJSON(object{"id": req.ID, "result": result}) != nil {
+			resp := object{"id": req.ID, "result": result}
+			if failure, ok := result["rpcFailure"]; ok {
+				if failure == nil {
+					return
+				} // connection lost before acknowledgment
+				resp = object{"id": req.ID, "error": object{"message": failure}}
+			}
+			if ws.WriteJSON(resp) != nil {
 				return
 			}
 		}
@@ -69,6 +76,131 @@ func daemon(t *testing.T, handler func(string, object) (object, []object)) strin
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return dir
+}
+
+func TestConcurrentQueueCannotSteer(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	daemon(t, func(method string, p object) (object, []object) {
+		switch method {
+		case "thread/read":
+			return object{"thread": object{"status": object{"type": "idle"}}}, nil
+		case "thread/turns/list":
+			return object{"data": []any{}}, nil
+		case "turn/start":
+			if obj(list(p["input"])[0])["text"] == "first" {
+				close(started)
+				<-release
+			}
+			return object{"turn": object{"id": "accepted"}}, nil
+		default:
+			t.Errorf("unexpected RPC %s", method)
+			return nil, nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(ctx, control.Request{Command: "queue", ID: "t", Message: "first", Previous: time.Second})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("first queue exited: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_, otherErr := Run(ctx, control.Request{Command: "queue", ID: "other", Message: "other"})
+	out, err := Run(ctx, control.Request{Command: "queue", ID: "t", Message: "second"})
+	close(release)
+	if firstErr := <-done; firstErr != nil || otherErr != nil || err == nil || out["queued"] == true {
+		t.Fatalf("first=%v other=%v conflicting submission=%v err=%v", firstErr, otherErr, out, err)
+	}
+}
+
+func TestQueueFailureLeavesPermissionsUnchanged(t *testing.T) {
+	for _, failure := range []any{"invalid model", nil} {
+		t.Run(fmt.Sprint(failure), func(t *testing.T) {
+			daemon(t, func(method string, p object) (object, []object) {
+				switch method {
+				case "thread/read":
+					return object{"thread": object{"status": object{"type": "idle"}}}, nil
+				case "thread/turns/list":
+					return object{}, nil
+				case "turn/start":
+					if p["model"] == "bad" {
+						return object{"rpcFailure": failure}, nil
+					}
+					if obj(p["sandboxPolicy"])["type"] != "readOnly" || p["approvalPolicy"] != "on-request" {
+						t.Errorf("later queue inherited rejected permissions: %v", p)
+					}
+					return object{"turn": object{"id": "accepted"}}, nil
+				default:
+					t.Errorf("unexpected RPC %s", method)
+					return nil, nil
+				}
+			})
+			if err := saveThread("t", settings{"sandbox": "read-only", "approvalPolicy": "on-request"}); err != nil {
+				t.Fatal(err)
+			}
+			out, err := Run(t.Context(), control.Request{Command: "queue", ID: "t", Message: "work", Model: "bad", Sandbox: "danger-full-access", Approval: "never"})
+			if err == nil || out["queued"] == true || (failure == nil) != strings.Contains(err.Error(), "unknown") {
+				t.Errorf("ambiguous vs rejected: %v %v", out, err)
+			}
+			if _, err := Run(t.Context(), control.Request{Command: "queue", ID: "t", Message: "retry"}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStartRetainsHandoffOnWaitError(t *testing.T) {
+	daemon(t, func(method string, p object) (object, []object) {
+		switch method {
+		case "thread/start":
+			return object{"thread": object{"id": "t"}}, nil
+		case "turn/start":
+			return object{"turn": object{"id": "u", "status": "inProgress"}}, nil
+		default:
+			return object{"rpcFailure": nil}, nil
+		}
+	})
+	out, err := Run(t.Context(), control.Request{Command: "start", Message: "test", Wait: time.Second})
+	if err == nil || out["threadId"] != "t" || out["turnId"] != "u" {
+		t.Fatalf("lost handoff: %v %v", out, err)
+	}
+}
+
+func TestRejectedQueueResumesWithSavedPins(t *testing.T) {
+	daemon(t, func(method string, p object) (object, []object) {
+		switch method {
+		case "thread/read":
+			return object{"thread": object{"status": object{"type": "notLoaded"}}}, nil
+		case "thread/resume":
+			if p["sandbox"] != "read-only" || p["approvalPolicy"] != "on-request" || p["approvalsReviewer"] != "user" {
+				t.Errorf("unaccepted override reached live session: %v", p)
+			}
+			return object{"sandbox": object{"type": "readOnly"}}, nil
+		case "thread/turns/list":
+			return object{}, nil
+		case "turn/start":
+			if obj(p["sandboxPolicy"])["type"] != "dangerFullAccess" || p["approvalPolicy"] != "never" {
+				t.Errorf("missing turn override %v", p)
+			}
+			return object{"rpcFailure": "invalid effort"}, nil
+		default:
+			t.Errorf("unexpected RPC %s", method)
+			return nil, nil
+		}
+	})
+	if err := saveThread("t", settings{"sandbox": "read-only", "approvalPolicy": "on-request", "approvalsReviewer": "user"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Run(t.Context(), control.Request{Command: "queue", Message: "next", ID: "t", Sandbox: "danger-full-access", Approval: "never", Reviewer: "auto_review", Effort: "invalid"})
+	if err == nil || !strings.Contains(err.Error(), "invalid effort") {
+		t.Fatalf("expected rejected turn: %v", err)
+	}
 }
 
 func TestQueueRestoresOverridesAndPinsExactPolicy(t *testing.T) {
@@ -118,10 +250,15 @@ func TestQueueRestoresOverridesAndPinsExactPolicy(t *testing.T) {
 	if _, err := Run(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
-	q := control.Request{Command: "queue", ID: "t", Message: "next"}
+	q := control.Request{Command: "queue", ID: "t", Message: "next", Sandbox: "workspace-write"}
 	if _, err := Run(t.Context(), q); err != nil {
 		t.Fatal(err)
 	}
+	saved, err := loadThread("t")
+	if err != nil || !reflect.DeepEqual(saved["sandboxPolicy"], policy) {
+		t.Fatalf("reselecting mode stripped policy: %v, %v", saved, err)
+	}
+	q.Sandbox = ""
 	mu.Lock()
 	mismatch = true
 	mu.Unlock()

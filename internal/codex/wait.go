@@ -16,7 +16,7 @@ func (c *client) wait(r control.Request, saved settings) (object, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := object{"threadId": r.ID, "finished": true, "turnId": nil}
+	out := object{"threadId": r.ID, "turnId": nil}
 	if reply.Model != "" {
 		out["model"] = reply.Model
 	}
@@ -38,6 +38,7 @@ func (c *client) wait(r control.Request, saved settings) (object, error) {
 			}
 			return blocked(out), nil
 		}
+		out["finished"] = true
 		out["note"] = "thread has no turns"
 		return out, nil
 	}
@@ -53,6 +54,7 @@ func blocked(out object) object {
 
 func (c *client) waitTurn(r control.Request, out object, turnID string, done bool) (object, error) {
 	review := r.Command == "review"
+	out["turnId"] = turnID
 	s := stream{id: r.ID, turnID: turnID, chars: r.Chars, stopOnBlock: !review}
 	s.drain(c)
 	done = done || s.completed != nil
@@ -62,26 +64,26 @@ func (c *client) waitTurn(r control.Request, out object, turnID string, done boo
 		var err error
 		done, err = c.ended(r.ID, turnID)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 	}
 	if !done {
 		if err := s.listen(c, r.Wait); err != nil {
-			return nil, err
+			return out, err
 		}
 		done = s.completed != nil
 		if !done && !review && !s.blocked {
 			var err error
 			done, err = c.ended(r.ID, turnID)
 			if err != nil {
-				return nil, err
+				return out, err
 			}
 		}
 	}
 	if s.completed == nil {
 		s.drain(c)
 	}
-	out["turnId"], out["finished"] = turnID, done || s.completed != nil
+	out["finished"] = done || s.completed != nil
 	if len(s.errors) != 0 {
 		out["errors"] = s.errors
 	}
@@ -99,7 +101,7 @@ func (c *client) waitTurn(r control.Request, out object, turnID string, done boo
 	c.collect = false
 	turns, err := c.turns(r.ID, 3, "full")
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	// Never substitute the newest turn: another client may have queued work.
 	t := turn{ID: turnID}

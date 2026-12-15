@@ -7,6 +7,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -145,6 +146,8 @@ class Base(unittest.TestCase):
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR",
                                                   "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR",
                                                   "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HOME", "PATH")}
+        self.env["C3TL_CLAUDE"] = os.environ.get("C3TL_CLAUDE")
+        os.environ["C3TL_CLAUDE"] = os.path.join(self.tmp, "test-claude")
         os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "state")
         os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "config")
         os.environ["HOME"] = self.tmp
@@ -574,6 +577,51 @@ class ResolveTests(Base):
 
 
 class ControlTests(Base):
+    def claude_cli(self, body):
+        path = os.environ["C3TL_CLAUDE"]
+        with open(path, "w") as f:
+            f.write(f"#!{sys.executable}\nimport json, os, subprocess, sys\n{body}\n")
+        os.chmod(path, 0o700)
+
+    def test_live_prefix_collides_with_history(self):
+        self.claude()
+        self.claude_cli(f'print(json.dumps([{{"sessionId": "{CLAUDE_ID2}"}}]))')
+        code, out, _ = self.run_cli("status", CLAUDE_ID[:8], "--agent", "claude")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("matches 2", json.loads(out)["error"])
+        self.claude_cli(f'print(json.dumps([{{"sessionId": "{CLAUDE_ID}", "status": "idle"}}]))')
+        code, out, _ = self.run_cli("status", CLAUDE_ID[:8], "--agent", "claude")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["threadId"], CLAUDE_ID)
+
+    def test_concurrent_claude_queue_cannot_interrupt_handoff(self):
+        path = self.claude([])
+        self.claude_cli(f'''
+if sys.argv[1] == "agents":
+    print(json.dumps([{{"sessionId": "{CLAUDE_ID}", "id": "11111111", "kind": "background", "cwd": os.getcwd()}}]))
+elif sys.argv[1] == "--bg":
+    message = sys.argv[-1]
+    if message == "first":
+        # A second CLI races the first exactly while it is submitting.
+        result = subprocess.run([{binary!r}, "queue", "{CLAUDE_ID}", "second", "--max-wait-previous", "0"],
+                                capture_output=True, text=True, timeout=3)
+        with open("second.json", "w") as dest:
+            dest.write(result.stdout)
+    with open({path!r}, "a") as dest:
+        print(json.dumps({{"type":"user","promptId":message,"message":{{"content": message}}}}), file=dest)
+    print("backgrounded · 11111111")
+else:
+    sys.exit(2)
+''')
+        result = subprocess.run([binary, "queue", CLAUDE_ID, "first"], cwd=self.tmp,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout)["turnId"], "first")
+        with open(os.path.join(self.tmp, "second.json")) as f:
+            self.assertIn("nothing was queued", json.load(f)["error"])
+        with open(path) as f:
+            self.assertEqual([json.loads(line)["promptId"] for line in f], ["first"])
+
     def test_mismatched_harness_and_read_only_agent(self):
         self.omp()
         code, out, _ = self.run_cli("steer", OMP_ID, "stop", "--agent", "claude")

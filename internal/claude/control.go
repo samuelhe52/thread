@@ -28,6 +28,15 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 			return nil, fmt.Errorf("empty message")
 		}
 	}
+	var queueDeadline time.Time
+	if r.Command == "queue" {
+		queueDeadline = time.Now().Add(r.Previous)
+		lock, err := control.LockQueue(ctx, "claude", r.ID, queueDeadline)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+	}
 	s, err := lookup(ctx, r.ID)
 	if err != nil {
 		return nil, err
@@ -58,7 +67,7 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 	case "watch":
 		out, err = watch(ctx, r, s, tr, deadline)
 	case "queue", "steer":
-		out, err = resume(ctx, r, s, tr)
+		out, err = resume(ctx, r, s, tr, queueDeadline)
 	case "stop", "archive":
 		out, err = stop(ctx, r, s, tr)
 	default:
@@ -125,7 +134,7 @@ func result(tr *transcript) (control.Result, error) {
 	return out, nil
 }
 
-func resume(ctx context.Context, r control.Request, s session, tr *transcript) (control.Result, error) {
+func resume(ctx context.Context, r control.Request, s session, tr *transcript, deadline time.Time) (control.Result, error) {
 	out := control.Result{"threadId": s.ID, "note": handoff}
 	if r.Command == "steer" {
 		if !working(s.activity()) {
@@ -137,7 +146,6 @@ func resume(ctx context.Context, r control.Request, s session, tr *transcript) (
 		}
 		out["note"] = "Claude Code cannot add input to a running turn. The session was interrupted and continued with this message. Commands the previous turn started may still be running. Nothing will notify you when this session settles; run `next` to wait for it"
 	} else {
-		deadline := time.Now().Add(r.Previous)
 		done, err := settle(ctx, &s, tr, deadline, false)
 		if err != nil {
 			return nil, err

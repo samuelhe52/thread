@@ -15,6 +15,15 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 	if err := validate(r); err != nil {
 		return nil, err
 	}
+	var deadline time.Time
+	if r.Command == "queue" {
+		deadline = time.Now().Add(r.Previous)
+		lock, err := control.LockQueue(ctx, "codex", r.ID, deadline)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+	}
 	var saved settings
 	switch r.Command {
 	case "queue", "status", "wait", "watch":
@@ -36,7 +45,7 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 	case "start", "review":
 		return c.launch(r)
 	case "queue":
-		return c.queue(r, saved)
+		return c.queue(r, saved, deadline)
 	case "steer":
 		return c.steer(r)
 	case "status":
@@ -109,10 +118,14 @@ func (c *client) startTurn(r control.Request, s settings, out object) (object, e
 	c.collect = r.Command == "review" || (r.Command == "start" && r.Wait > 0)
 	var reply struct{ Turn turn }
 	if err := c.call(method, params, &reply); err != nil {
-		return nil, err
+		var rejection *rpcError
+		if errors.As(err, &rejection) {
+			return out, fmt.Errorf("submission rejected: %w", err)
+		}
+		return out, fmt.Errorf("submission outcome unknown; check `thread status %s` before retrying: %w", r.ID, err)
 	}
 	if reply.Turn.ID == "" {
-		return nil, fmt.Errorf("%s: missing turn id", method)
+		return out, fmt.Errorf("%s: submission outcome unknown (missing turn ID); check `thread status %s` before retrying", method, r.ID)
 	}
 	if r.Role != "" {
 		out["role"] = r.Role
@@ -140,18 +153,19 @@ func (c *client) launch(r control.Request) (object, error) {
 	if r.ID == "" {
 		return nil, errors.New("thread/start: missing thread id")
 	}
+	created := object{"threadId": r.ID}
 	if reply.Sandbox != nil {
 		if err := s.checkPolicy(reply.Sandbox); err != nil {
-			return nil, fmt.Errorf("thread/start: %w", err)
+			return created, fmt.Errorf("thread/start: %w", err)
 		}
 		s["sandboxPolicy"] = reply.Sandbox
 	}
 	if err := saveThread(r.ID, s); err != nil {
-		return nil, err
+		return created, err
 	}
 	if r.Name != "" {
 		if err := c.call("thread/name/set", object{"threadId": r.ID, "name": r.Name}, nil); err != nil {
-			return nil, err
+			return created, err
 		}
 	}
 	out := object{"threadId": r.ID, "model": optional(first(reply.Model, r.Model)), "effort": optional(first(r.Effort, reply.ReasoningEffort)),
@@ -160,12 +174,8 @@ func (c *client) launch(r control.Request) (object, error) {
 	return c.startTurn(r, s, out)
 }
 
-func (c *client) queue(r control.Request, s settings) (object, error) {
+func (c *client) queue(r control.Request, s settings, deadline time.Time) (object, error) {
 	update := r.Sandbox != "" || r.Approval != "" || r.Reviewer != "" || s["sandbox"] == nil || s["approvalPolicy"] == nil || s["approvalsReviewer"] == nil || s["sandboxPolicy"] == nil
-	s.pin(r)
-	if err := s.checkPolicy(obj(s["sandboxPolicy"])); err != nil {
-		return nil, err
-	}
 	th, err := c.readThread(r.ID)
 	if err != nil {
 		return nil, err
@@ -175,9 +185,14 @@ func (c *client) queue(r control.Request, s settings) (object, error) {
 			return nil, err
 		}
 	}
+	// Resume restores only accepted pins. Applying new permissions to the
+	// live session here would survive even a rejected turn/start.
+	s.pin(r)
+	if err := s.checkPolicy(obj(s["sandboxPolicy"])); err != nil {
+		return nil, err
+	}
 	// turn/start can steer a busy thread. Preserve queue's semantics by waiting
 	// for an idle slot without changing a running turn's settings via resume.
-	deadline := time.Now().Add(r.Previous)
 	for {
 		active, err := c.activeTurn(r.ID)
 		if err != nil {
@@ -196,12 +211,7 @@ func (c *client) queue(r control.Request, s settings) (object, error) {
 		case <-time.After(min(time.Second, remaining)):
 		}
 	}
-	if update {
-		if err := saveThread(r.ID, s.permissions()); err != nil {
-			return nil, err
-		}
-	}
-	out := object{"threadId": r.ID, "queued": true, "sandbox": s["sandbox"], "approvalPolicy": s["approvalPolicy"], "approvalsReviewer": s["approvalsReviewer"]}
+	out := object{"threadId": r.ID, "sandbox": s["sandbox"], "approvalPolicy": s["approvalPolicy"], "approvalsReviewer": s["approvalsReviewer"]}
 	if model := first(r.Model, th.Model); model != "" {
 		out["model"] = model
 	}
@@ -211,7 +221,17 @@ func (c *client) queue(r control.Request, s settings) (object, error) {
 	if r.Tier != "" {
 		out["serviceTier"] = r.Tier
 	}
-	return c.startTurn(r, s, out)
+	out, err = c.startTurn(r, s, out)
+	if err != nil {
+		return out, err
+	}
+	out["queued"] = true
+	if update {
+		if err := saveThread(r.ID, s.permissions()); err != nil {
+			return out, fmt.Errorf("turn accepted but failed to persist permissions; do not resubmit: %w", err)
+		}
+	}
+	return out, nil
 }
 
 func (c *client) steer(r control.Request) (object, error) {

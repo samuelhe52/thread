@@ -243,7 +243,7 @@ func resolveIndexed(ref, agent string, onlyID bool) (*Entry, error) {
 	case 1:
 		return exact[0], nil
 	case 0:
-		if other != "" {
+		if other != "" && (!onlyID || len(key) == 36) {
 			return nil, fmt.Errorf("%s belongs to %s, not %s", key, other, agent)
 		}
 		if id && len(key) == 36 {

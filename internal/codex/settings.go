@@ -196,7 +196,7 @@ func (c *client) launchSettings(r control.Request) (settings, error) {
 // policy object, including writable roots and network settings.
 func (s settings) pin(r control.Request) {
 	mode := first(r.Sandbox, str(s["sandbox"]), "danger-full-access")
-	if r.Sandbox != "" || s["sandboxPolicy"] == nil {
+	if mode != str(s["sandbox"]) || s["sandboxPolicy"] == nil {
 		s["sandboxPolicy"] = object{"type": policyType[mode]}
 	}
 	s["sandbox"] = mode

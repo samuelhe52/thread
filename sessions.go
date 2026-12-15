@@ -31,21 +31,26 @@ func target(ctx context.Context, ref, agent string) (control.Target, error) {
 	if key == "" {
 		return control.Target{}, errors.New("empty session reference")
 	}
+	found := map[string]control.Target{}
 	if id {
 		e, err := history.ResolveID(key, agent)
 		if err == nil {
 			if e.Agent == "agy" {
 				return control.Target{}, errors.New("agy is read-only")
 			}
-			return control.Target{Agent: e.Agent, ID: e.ID}, nil
-		}
-		if !errors.Is(err, history.ErrNotFound) {
+			t := control.Target{Agent: e.Agent, ID: e.ID}
+			if key == e.ID {
+				return t, nil
+			}
+			// An indexed prefix may also match a new worker that has not
+			// written its first transcript yet. Count each identity once.
+			found[t.Agent+t.ID] = t
+		} else if !errors.Is(err, history.ErrNotFound) {
 			return control.Target{}, err
 		}
 	}
 	// A freshly launched worker may not have written its transcript yet. Names
 	// must match exactly: substring title search is only safe for history reads.
-	found := map[string]control.Target{}
 	var failures []error
 	for _, a := range []string{"claude", "omp", "codex"} {
 		if agent != "" && agent != a {

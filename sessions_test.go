@@ -18,6 +18,8 @@ func TestMultiWait(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", root)
 	t.Setenv("THREAD_OMP_DIR", root)
 	t.Setenv("CODEX_HOME", root)
+	t.Setenv("CODEXCTL_SOCK", filepath.Join(root, "daemon.sock"))
+	t.Setenv("C3TL_CLAUDE", filepath.Join(root, "no-claude"))
 	const a = "aaaaaaaa-1111-4111-8222-333333333333"
 	const b = "bbbbbbbb-1111-4111-8222-333333333333"
 	for _, p := range []string{"projects/test/" + a + ".jsonl", "sessions/test/run_" + b + ".jsonl"} {
