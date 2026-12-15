@@ -4,7 +4,9 @@
 
 ## What changed
 
-The original renderer listed individual calls, showed longer header lists and favored the newest two turns. The revised renderer shortens header lists, groups successful calls, lists failed and pending calls separately and prioritizes the latest prompt and reply. `--tools` requests individual calls, but they can still collapse to counts to fit the budget. The original 20k view is **not** equivalent to passing `--budget 20000` today.
+The original renderer listed individual calls, showed longer header lists and favored the newest two turns. The revised renderer shortens header lists, groups successful calls, lists failed and pending calls separately and prioritizes the latest prompt and reply. The original 20k view is **not** equivalent to passing `--budget 20000` today.
+
+The `--tools` results below predate the fix for explicit listings collapsing to counts. Current `--tools` and `--outputs` reads omit older calls instead. The default views are unchanged.
 
 We tested five variants of the revised renderer. The target was at least 14 correct answers on 22 earlier-decision questions, without losing latest-outcome accuracy or materially increasing average size.
 

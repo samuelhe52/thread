@@ -181,32 +181,27 @@ func renderIndented(out *strings.Builder, text, indent string) {
 	}
 }
 
-func renderTools(items []*Item, outputs bool, itemChars int) string {
+func renderTool(item *Item, outputs bool, itemChars int) string {
 	width := 160
 	if outputs {
 		width = 400
 	}
 	var out strings.Builder
-	for n, item := range items {
-		if n > 0 {
-			out.WriteByte('\n')
-		}
-		out.WriteString("  · ")
-		if item.Failed {
-			out.WriteString("✗ ")
-		}
-		line := strings.TrimSpace(first(item.Line, item.Name))
-		out.WriteString(Clip1(strings.ReplaceAll(line, "\n", " ⏎ "), width))
-		if item.Failed && item.Exit != nil && *item.Exit != 0 {
-			fmt.Fprintf(&out, " (exit %d)", *item.Exit)
-		}
-		if item.Pending {
-			out.WriteString(" (no result)")
-		}
-		if outputs {
-			renderIndented(&out, renderClipMid(item.Diff, itemChars), "      ")
-			renderIndented(&out, renderClipMid(strings.TrimRightFunc(item.Output, unicode.IsSpace), itemChars), "      │ ")
-		}
+	out.WriteString("  · ")
+	if item.Failed {
+		out.WriteString("✗ ")
+	}
+	line := strings.TrimSpace(first(item.Line, item.Name))
+	out.WriteString(Clip1(strings.ReplaceAll(line, "\n", " ⏎ "), width))
+	if item.Failed && item.Exit != nil && *item.Exit != 0 {
+		fmt.Fprintf(&out, " (exit %d)", *item.Exit)
+	}
+	if item.Pending {
+		out.WriteString(" (no result)")
+	}
+	if outputs {
+		renderIndented(&out, renderClipMid(item.Diff, itemChars), "      ")
+		renderIndented(&out, renderClipMid(strings.TrimRightFunc(item.Output, unicode.IsSpace), itemChars), "      │ ")
 	}
 	return out.String()
 }
@@ -242,28 +237,18 @@ func buildReadBody(turns []selectedTurn, opts Options) *readBody {
 		body.add(t.Index, "head", renderTurnHeading(t), nil)
 		lastPrompt, lastReply := -1, -1
 		summarized := false
-		for j := 0; j < len(t.items); j++ {
-			i := t.items[j]
+		for _, i := range t.items {
 			switch i.Kind {
 			case "tool":
-				if !summarizedTool(i) {
-					call := t.items[j : j+1]
-					body.add(t.Index, "flagged", renderTools(call, opts.Outputs, opts.ItemChars), call)
-					continue
+				switch {
+				case opts.Tools:
+					body.add(t.Index, "call", renderTool(i, opts.Outputs, opts.ItemChars), i)
+				case !summarizedTool(i):
+					body.add(t.Index, "flagged", renderTool(i, false, 0), nil)
+				case !summarized:
+					body.add(t.Index, "tools", renderToolSummary(t.items), nil)
+					summarized = true
 				}
-				if !opts.Tools {
-					if !summarized {
-						body.add(t.Index, "tools", renderToolSummary(t.items), nil)
-						summarized = true
-					}
-					continue
-				}
-				start := j
-				for j+1 < len(t.items) && summarizedTool(t.items[j+1]) {
-					j++
-				}
-				group := t.items[start : j+1]
-				body.add(t.Index, "tools", renderTools(group, opts.Outputs, opts.ItemChars), group)
 			case "user":
 				lastPrompt = len(body.blocks)
 				body.add(t.Index, "user", renderUser(i), nil)
@@ -327,25 +312,31 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 		if body.size > avail {
 			avail -= trimNotice
 		}
-		if opts.Outputs {
+		if opts.Outputs && body.calls > 0 {
 			chars := opts.ItemChars
+			before := body.size
 			for body.size > avail && chars > 120 {
 				chars = max(120, chars*2/5)
 				for n := range body.blocks {
-					if b := &body.blocks[n]; len(b.tools) != 0 {
-						body.replace(b, renderTools(b.tools, true, chars))
+					if b := &body.blocks[n]; b.tool != nil && (len(b.tool.Output) > chars || len(b.tool.Diff) > chars) {
+						body.replace(b, renderTool(b.tool, true, chars))
 					}
 				}
 			}
-			if chars != opts.ItemChars {
+			if body.size < before {
 				body.mark(fmt.Sprintf("tool output clipped to %d chars each", chars))
 			}
 		}
 		if len(turns) > 0 && body.size > avail {
-			if opts.Tools {
-				body.summarizeTools(turns, avail)
-			}
+			calls := body.calls
 			body.fit(avail)
+			if omitted := calls - body.calls; omitted > 0 {
+				flag := "--tools"
+				if opts.Outputs {
+					flag = "--outputs"
+				}
+				body.mark(fmt.Sprintf("%s omitted; retry with %s --budget 0", renderPlural(omitted, "earlier tool call"), flag))
+			}
 		}
 	}
 	var out strings.Builder

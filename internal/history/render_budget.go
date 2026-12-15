@@ -10,7 +10,7 @@ import (
 type readBlock struct {
 	turn          int
 	kind, text    string
-	tools         []*Item
+	tool          *Item
 	last, dropped bool
 	length        int
 	original      string
@@ -19,15 +19,19 @@ type readBlock struct {
 
 type readBody struct {
 	blocks  []readBlock
+	calls   int // visible individual calls requested by --tools or --outputs
 	protect int // first block of the newest selected turn
 	size    int // visible runes, including a separator per block
 	trimmed []string
 }
 
-func (body *readBody) add(turn int, kind, text string, tools []*Item) {
+func (body *readBody) add(turn int, kind, text string, tool *Item) {
 	n := utf8.RuneCountInString(text)
-	body.blocks = append(body.blocks, readBlock{turn: turn, kind: kind, text: text, length: n, tools: tools})
+	body.blocks = append(body.blocks, readBlock{turn: turn, kind: kind, text: text, length: n, tool: tool})
 	body.size += n + 1
+	if tool != nil {
+		body.calls++
+	}
 }
 
 func (body *readBody) replace(b *readBlock, text string) {
@@ -39,6 +43,9 @@ func (body *readBody) replace(b *readBlock, text string) {
 func (body *readBody) drop(b *readBlock) {
 	body.size -= b.length + 1
 	b.dropped = true
+	if b.tool != nil {
+		body.calls--
+	}
 }
 
 func (body *readBody) marker(b *readBlock, text string) {
@@ -59,42 +66,6 @@ func (body *readBody) writeTo(out *strings.Builder) {
 			out.WriteString(b.text)
 			first = false
 		}
-	}
-}
-
-// Fall back to per-turn counts when an explicit tool listing doesn't fit.
-// Failed and pending calls stay in chronological order outside the count.
-func (body *readBody) summarizeTools(turns []selectedTurn, avail int) {
-	n := 0
-	for _, t := range turns {
-		if body.size <= avail {
-			return
-		}
-		first, size := -1, 0
-		for n < len(body.blocks) && body.blocks[n].turn == t.Index {
-			b := &body.blocks[n]
-			if b.kind == "tools" {
-				if first < 0 {
-					first = n
-				}
-				size += b.length + 1
-			}
-			n++
-		}
-		if first < 0 {
-			continue
-		}
-		summary := renderToolSummary(t.items)
-		if utf8.RuneCountInString(summary)+1 >= size {
-			continue
-		}
-		body.replace(&body.blocks[first], summary)
-		for j := first + 1; j < n; j++ {
-			if b := &body.blocks[j]; b.kind == "tools" {
-				body.drop(b)
-			}
-		}
-		body.mark("tool calls summarized")
 	}
 }
 
@@ -142,6 +113,14 @@ func (body *readBody) fit(avail int) {
 	step(body.blocks, "user", false, 240, "user messages cut to a line")
 	step(old, "assistant", true, 0, "older replies dropped")
 	step(body.blocks, "user", false, 64, "older prompts shortened")
+	if body.calls > 0 && body.size > avail {
+		step(latest, "note", false, 0, "notes dropped")
+		step(latest, "assistant", false, 0, "progress messages dropped")
+		if body.size > avail {
+			body.fitCalls(latest, avail)
+		}
+		return
+	}
 	if body.size > avail {
 		body.omitOldTurns(avail)
 	}
@@ -150,6 +129,61 @@ func (body *readBody) fit(avail int) {
 	step(latest, "assistant", false, 0, "progress messages dropped")
 	step(latest, "flagged", false, 0, "failed or pending calls dropped")
 	step(latest, "user", false, 0, "earlier prompts dropped")
+	if body.size > avail {
+		body.fitExchange(latest, avail)
+	}
+}
+
+// Explicit listings keep each call and its result together. Make room in
+// the dialogue first, then remove individual calls from the oldest end.
+func (body *readBody) fitCalls(latest []readBlock, avail int) {
+	for n := range body.blocks {
+		b := &body.blocks[n]
+		if body.size <= avail {
+			break
+		}
+		if !b.dropped && b.kind == "user" && !b.last {
+			body.drop(b)
+			body.mark("earlier prompts dropped")
+		}
+	}
+	// A large final exchange must not crowd out the requested listing.
+	exchange := 0
+	for n := range latest {
+		if b := &latest[n]; b.last {
+			exchange += b.length + 1
+		}
+	}
+	callBudget := avail - min(exchange, avail/2)
+	var newest *readBlock
+	for n := 0; n < len(body.blocks); {
+		head := &body.blocks[n]
+		n++
+		empty := true
+		for n < len(body.blocks) && body.blocks[n].turn == head.turn {
+			b := &body.blocks[n]
+			n++
+			if b.dropped {
+				continue
+			}
+			if b.tool != nil {
+				if body.size-exchange > callBudget && body.calls > 1 {
+					body.drop(b)
+					continue
+				}
+				newest = b
+			}
+			empty = false
+		}
+		if empty && head.turn != latest[0].turn {
+			body.drop(head)
+		}
+	}
+	// Even a single clipped result can be large after indenting every line.
+	if excess := body.size - exchange - callBudget; excess > 0 {
+		body.replace(newest, renderClipMid(newest.text, max(0, newest.length-excess-32)))
+		body.mark("latest tool call clipped")
+	}
 	if body.size > avail {
 		body.fitExchange(latest, avail)
 	}
@@ -211,7 +245,7 @@ func (body *readBody) thinNewest(latest []readBlock, avail int) {
 	}
 }
 
-// Only the latest prompt and reply remain. Split the space between them,
+// Split the available space between the latest prompt and reply,
 // giving any unused share to the longer message and retaining both ends.
 func (body *readBody) fitExchange(latest []readBlock, avail int) {
 	var shorter, longer *readBlock

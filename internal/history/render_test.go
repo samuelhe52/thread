@@ -104,7 +104,7 @@ func TestReadCountsOnlySuccessfulCallsPerTurn(t *testing.T) {
 	}
 }
 
-func TestReadSummarizesRecentToolsBeforeCuttingMessages(t *testing.T) {
+func TestReadTrimsOlderDialogueBeforeExplicitCalls(t *testing.T) {
 	older := strings.Repeat("early decision ", 100)
 	items := []*Item{{Kind: "user", Text: "check the build"}}
 	for n := range 60 {
@@ -119,11 +119,14 @@ func TestReadSummarizesRecentToolsBeforeCuttingMessages(t *testing.T) {
 		{Index: 1, Items: []*Item{{Kind: "assistant", Text: older}}},
 		{Index: 2, Items: items},
 	}}
-	out, err := Render("read", th, Options{Budget: 8000, Tools: true})
+	out, err := Render("read", th, Options{Budget: 9500, Tools: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{older, "60 tool calls: shell×60", "changing approach", "✗ $ make test", "build fixed"} {
+	if utf8.RuneCountInString(out)+1 > 9500 || strings.Contains(out, older) || strings.Count(out, "$ inspect") != 60 {
+		t.Fatalf("expected all calls and a shorter earlier reply:\n%s", out)
+	}
+	for _, want := range []string{"changing approach", "✗ $ make test", "build fixed"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)
 		}
@@ -135,6 +138,38 @@ func TestReadSummarizesRecentToolsBeforeCuttingMessages(t *testing.T) {
 	exact, err := Render("read", th, Options{Tools: true, Budget: utf8.RuneCountInString(full) + 1})
 	if err != nil || exact != full || strings.Count(exact, "$ inspect") != 60 {
 		t.Fatalf("calls collapsed despite fitting: %v\n%s", err, exact)
+	}
+}
+
+func TestReadExplicitCallsSurviveOversizedExchange(t *testing.T) {
+	th := &Thread{Entry: &Entry{}, Turns: []*Turn{
+		{Index: 1, Items: []*Item{
+			{Kind: "tool", Line: "$ test", Failed: true, Output: "first error " + strings.Repeat("界", 5000) + " last error"},
+			{Kind: "tool", Line: "$ retry", Pending: true},
+		}},
+		{Index: 2, Items: []*Item{
+			{Kind: "user", Text: "explain the error"},
+			{Kind: "assistant", Text: "start " + strings.Repeat("文", 5000) + " end"},
+		}},
+	}}
+	out, err := Render("read", th, Options{Budget: 2500, Outputs: true, ItemChars: 2000})
+	if err != nil || !utf8.ValidString(out) || utf8.RuneCountInString(out)+1 > 2500 {
+		t.Fatalf("unexpected output: %v\n%s", err, out)
+	}
+	for _, want := range []string{"## turn 1", "✗ $ test", "first error", "last error", "$ retry (no result)", "explain the error", "start 文", "文 end", "--since"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestReadMultilineResultKeepsCallAndFooter(t *testing.T) {
+	th := &Thread{Entry: &Entry{}, Turns: []*Turn{{Index: 1, Items: []*Item{
+		{Kind: "tool", Line: "$ check", Output: strings.Repeat("a\n", 1000) + "finished"},
+	}}}}
+	out, err := Render("read", th, Options{Budget: 1000, Outputs: true, ItemChars: 2000})
+	if err != nil || utf8.RuneCountInString(out)+1 > 1000 || !strings.Contains(out, "$ check") || !strings.Contains(out, "finished") || !strings.Contains(out, "--since") {
+		t.Fatalf("unexpected output: %v\n%s", err, out)
 	}
 }
 

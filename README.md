@@ -139,7 +139,7 @@ Counts come from the selected transcripts, not billing data. With no IDs, `usage
 
 `read` groups successful tool calls by turn and lists failed and pending calls individually. Use `--tools` for individual calls, `--outputs` to include their results and diffs, or `--full` for all of that without clipping.
 
-When space runs short, `read` prioritizes the latest prompt and reply. The footer shows how to recover trimmed material and pick up new activity later. Use `--budget 20000` for a longer view or `--budget 0` for no total limit.
+When space runs short, the default view prioritizes the latest prompt and reply. With `--tools` or `--outputs`, calls stay individual. If they still don't fit after trimming the conversation and clipping outputs, `read` omits the oldest calls and reports how many. Use `--turns N --tools --budget 0` to see every call in one turn.
 
 See the [read benchmarks](BENCHMARKS.md) for how the default affects token use and which details survive trimming.
 

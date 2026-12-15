@@ -1059,6 +1059,34 @@ class BudgetTests(Base):
                 self.assertEqual("SECRET_TOKEN" in out, flag != "--tools")
                 self.assertEqual("+x = 2" in out, flag != "--tools")
 
+    def test_explicit_tools_keep_newest_calls_and_their_results(self):
+        rows = self.long_thread(1)
+        rows[1]["message"]["content"] = [
+            dict(type="tool_use", id=f"t{n}", name="Bash",
+                 input={"command": f"inspect-{n:03d} " + "x" * 100}) for n in range(150)]
+        rows[2]["message"]["content"] = [
+            dict(type="tool_result", tool_use_id=f"t{n}", content=f"result-{n:03d}") for n in range(150)]
+        self.claude(rows)
+        for flag in ("--tools", "--outputs"):
+            with self.subTest(flag=flag):
+                args = ("read", CLAUDE_ID, "--turns", "1", flag)
+                code, out, err = self.run_cli(*args)
+                self.assertEqual(code, 0, err)
+                self.assertLessEqual(len(out), 12000)
+                shown = out.count("$ inspect-")
+                self.assertGreater(shown, 1)
+                self.assertLess(shown, 150)
+                self.assertIn(f"{150 - shown} earlier tool calls omitted", out)
+                self.assertIn(f"{flag} --budget 0", out)
+                self.assertNotIn("tool calls: shell", out)
+                self.assertIn("REPLY00", out)
+                lines = out.splitlines()
+                calls = [line.split("$ inspect-")[1][:3] for line in lines if "$ inspect-" in line]
+                results = [line.split("result-")[1] for line in lines if "result-" in line]
+                self.assertEqual(calls, [f"{n:03d}" for n in range(150 - shown, 150)])
+                self.assertEqual(results, calls if flag == "--outputs" else [])
+                self.assertEqual(self.run_cli(*args, "--budget", "0")[1].count("$ inspect-"), 150)
+
     def test_parse_turns(self):
         self.claude(self.long_thread(10))
         for spec, want in [("1,3-4,-2", [1, 3, 4, 9, 10]), ("8-", [8, 9, 10])]:
