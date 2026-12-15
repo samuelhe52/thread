@@ -8,9 +8,9 @@
 | 2026-12-15 | Survive disconnects and follow-ups | `98ab872` |
 | 2026-12-15 | Resume inactive sessions (P0) and control foreground terminals (P1) | `24a3f47` |
 
-## Outcome & current state (as of 2026-12-15)
+## Outcome & current state (as of 2026-12-16)
 
-P0 is in `internal/omp/resume.go` and `worker.go`; P1 is in `foreground.js` and `install.go`. Archive a managed worker before opening its conversation in OMP, because no terminal can attach to it.
+P0 is in `internal/omp/resume.go` and `worker.go`. P1 is in `foreground.js` and `install.go`. The maintainer closed interactive attachment (P2) as not planned on 2026-12-16. To take over in a terminal, archive the managed worker and reopen its conversation with `omp --resume ID`.
 
 ## Evidence
 
@@ -25,7 +25,3 @@ On 2026-12-15 a runner tested `5c54c0b` with OMP 19.5.1 and `openai-codex/gpt-6.
 ## Resolved
 
 - [002](002-extension-upgrades.md) adds version checks and corrects the review error. OMP has `/review`. Integration with `thread review` remains unbuilt.
-
-## Open issues
-
-- **P2 remains deferred.** P0 and P1 are done, so it can be reconsidered.

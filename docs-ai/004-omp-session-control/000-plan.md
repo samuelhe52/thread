@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | P0 and P1 implemented ([action](001-action.md)); P2 deferred; P3 unsupported |
+| **Status** | P0 and P1 implemented ([action](001-action.md)), P2 closed as not planned, P3 unsupported |
 | **Anchor date** | 2026-12-15 |
 | **Related** | [Unified control](../003-unified-control/000-plan.md), [live discovery](../002-live-discovery/000-plan.md) |
 
@@ -16,7 +16,7 @@ At first `thread` could control only the OMP sessions it had launched. Codex hos
 | --- | --- | --- |
 | P0 | Start sessions, and resume and control inactive ones | Build |
 | P1 | Control a foreground session while the user keeps using it | Build |
-| P2 | Let the user view and control a session managed by `thread` | Deferred until P0 and P1 were built |
+| P2 | Attach interactively to a running `thread`-managed worker | Closed as not planned on 2026-12-16 |
 | P3 | Control background sessions launched by something else | Explicitly unsupported |
 
 OMP review integration is a separate feature. Mesh messaging as a fallback is out of scope.
@@ -43,7 +43,7 @@ A managed worker can't ask a person anything. `thread` cancels its dialogs so th
 
 These findings come from reading upstream OMP 19.6.1 source and the documentation bundled with 19.5.1 on 2026-12-15, not from running the alternatives. The oldest OMP version that supports resume is unknown.
 
-**If P2 is revisited,** first decide whether the user needs OMP's real terminal interface. If so, host it in a background PTY with the extension, and prove that it reports settlement as reliably as RPC. If a simpler view is enough, a `thread attach` client can keep the RPC worker. `omp join` can't attach to an RPC worker, because only interactive sessions host Collab.
+**P2 alternatives considered.** Only interactive sessions host Collab, so `omp join` can't attach to an RPC worker. The two options considered were hosting the native terminal in a background PTY or building a `thread attach` client for the RPC worker. Neither is planned.
 
 ## Amendments
 
