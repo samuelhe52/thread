@@ -68,7 +68,7 @@ func daemon(t *testing.T, handler func(string, object) (object, []object)) strin
 				} // connection lost before acknowledgment
 				resp = object{"id": req.ID, "error": object{"message": failure}}
 			}
-			if ws.WriteJSON(resp) != nil {
+			if ws.WriteJSON(resp) != nil || result["disconnectAfterReply"] == true {
 				return
 			}
 		}
@@ -155,13 +155,134 @@ func TestQueueFailureLeavesPermissionsUnchanged(t *testing.T) {
 	}
 }
 
+const unmaterialized = "thread t is not materialized yet; thread/turns/list is unavailable before first user message"
+
+func TestProvisionalLaunchHistory(t *testing.T) {
+	for _, state := range []string{"interrupted", "unmaterialized"} {
+		t.Run(state, func(t *testing.T) {
+			daemon(t, func(method string, p object) (object, []object) {
+				switch method {
+				case "thread/start":
+					return object{"thread": object{"id": "t"}}, nil
+				case "turn/start":
+					return object{"turn": object{"id": "u", "status": "inProgress"}}, nil
+				case "thread/turns/list":
+					if state == "unmaterialized" {
+						return object{"rpcFailure": unmaterialized}, nil
+					}
+					return object{"data": []object{{"id": "u", "status": state}}}, nil
+				default:
+					t.Errorf("unexpected %s", method)
+					return nil, nil
+				}
+			})
+			out, err := Run(t.Context(), control.Request{Command: "start", Message: "test", Wait: 10 * time.Millisecond})
+			if err != nil || out["turnId"] != "u" || out["finished"] != false {
+				t.Fatalf("premature settlement: %v %v", out, err)
+			}
+		})
+	}
+}
+
+func TestQueueRejectsProvisionalIdleHistory(t *testing.T) {
+	daemon(t, func(method string, p object) (object, []object) {
+		switch method {
+		case "thread/read":
+			return object{"thread": object{"status": object{"type": "active"}}}, nil
+		case "thread/turns/list":
+			return object{"data": []object{{"id": "u", "status": "interrupted"}}}, nil
+		default:
+			t.Errorf("unexpected %s", method)
+			return nil, nil
+		}
+	})
+	out, err := Run(t.Context(), control.Request{Command: "queue", ID: "t", Message: "wait"})
+	if err == nil || !strings.Contains(err.Error(), "nothing was queued") || out["queued"] == true {
+		t.Fatalf("submitted to active thread: %v %v", out, err)
+	}
+}
+
+func TestUnmaterializedRetry(t *testing.T) {
+	daemon(t, func(method string, p object) (object, []object) {
+		switch method {
+		case "thread/read":
+			return object{"thread": object{"status": object{"type": "idle"}}}, nil
+		case "thread/turns/list":
+			return object{"rpcFailure": unmaterialized}, nil
+		case "turn/start":
+			return object{"turn": object{"id": "first"}}, nil
+		default:
+			t.Errorf("unexpected %s", method)
+			return nil, nil
+		}
+	})
+	out, err := Run(t.Context(), control.Request{Command: "status", ID: "t"})
+	if err != nil || out["activeTurnId"] != nil || obj(out["threadStatus"])["type"] != "idle" {
+		t.Errorf("status: %v %v", out, err)
+	}
+	out, err = Run(t.Context(), control.Request{Command: "queue", ID: "t", Message: "first"})
+	if err != nil || out["turnId"] != "first" || out["queued"] != true {
+		t.Errorf("retry: %v %v", out, err)
+	}
+}
+
+func TestQueueSwitchWorkspaceRestrictions(t *testing.T) {
+	daemon(t, func(method string, p object) (object, []object) {
+		switch method {
+		case "thread/read":
+			return object{"thread": object{"cwd": "/project", "status": object{"type": "idle"}}}, nil
+		case "thread/turns/list":
+			return object{}, nil
+		case "config/read":
+			if p["cwd"] != "/project" {
+				t.Errorf("wrong workspace: %v", p)
+			}
+			return object{"config": object{"sandbox_workspace_write": object{"exclude_slash_tmp": true, "network_access": true}}}, nil
+		case "turn/start":
+			want := object{"type": "workspaceWrite", "writableRoots": []any{"/project/extra"}, "networkAccess": false, "excludeSlashTmp": true, "excludeTmpdirEnvVar": true}
+			if !reflect.DeepEqual(p["sandboxPolicy"], want) {
+				t.Errorf("workspace policy lost restrictions: %v", p)
+			}
+			return object{"turn": object{"id": "next"}}, nil
+		default:
+			t.Errorf("unexpected %s", method)
+			return nil, nil
+		}
+	})
+	if err := saveThread("t", settings{"sandbox": "read-only", "config": object{"sandbox_workspace_write": object{"exclude_tmpdir_env_var": true, "network_access": false}, "sandbox_workspace_write.writable_roots": []string{"/project/extra"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(t.Context(), control.Request{Command: "queue", ID: "t", Message: "next", Sandbox: "workspace-write"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLiveRetainsOtherThreads(t *testing.T) {
+	daemon(t, func(method string, p object) (object, []object) {
+		if method == "thread/loaded/list" {
+			return object{"data": []string{"a", "gone", "unreadable", "b"}}, nil
+		}
+		switch p["threadId"] {
+		case "gone":
+			return object{"rpcFailure": "thread not found: gone"}, nil
+		case "unreadable":
+			return object{"rpcFailure": "cannot read thread"}, nil
+		}
+		return object{"thread": object{"status": object{"type": "idle"}}}, nil
+	})
+	rows, err := Live(t.Context(), "")
+	if len(rows) != 2 || rows[0].ID != "a" || rows[1].ID != "b" || err == nil || !strings.Contains(err.Error(), "cannot read thread") {
+		t.Fatalf("lost roster or error: %v %v", rows, err)
+	}
+}
+
 func TestStartRetainsHandoffOnWaitError(t *testing.T) {
 	daemon(t, func(method string, p object) (object, []object) {
 		switch method {
 		case "thread/start":
 			return object{"thread": object{"id": "t"}}, nil
 		case "turn/start":
-			return object{"turn": object{"id": "u", "status": "inProgress"}}, nil
+			return object{"turn": object{"id": "u", "status": "inProgress"}, "disconnectAfterReply": true}, nil
 		default:
 			return object{"rpcFailure": nil}, nil
 		}
@@ -280,6 +401,10 @@ func TestReviewMatchesOuterTurnAndKeepsFailureTail(t *testing.T) {
 	daemon(t, func(method string, p object) (object, []object) {
 		switch method {
 		case "thread/start":
+			cfg := obj(p["config"])
+			if cfg["model_reasoning_effort"] != "high" || cfg["model_reasoning_summary"] != "concise" {
+				t.Errorf("explicit inference ignored: %v", cfg)
+			}
 			return object{"thread": object{"id": "t"}}, nil
 		case "review/start":
 			return object{"turn": object{"id": "outer"}}, []object{completion("t", "inner"), completion("other", "outer"), {"id": 4, "method": "item/commandExecution/requestApproval", "params": object{"threadId": "t"}}, completion("t", "outer")}
@@ -291,7 +416,7 @@ func TestReviewMatchesOuterTurnAndKeepsFailureTail(t *testing.T) {
 			return nil, nil
 		}
 	})
-	out, err := Run(t.Context(), control.Request{Command: "review", Wait: time.Second, Chars: 2})
+	out, err := Run(t.Context(), control.Request{Command: "review", Wait: time.Second, Chars: 2, Effort: "high", ReasoningSummary: "concise", Config: object{"model_reasoning_effort": "low", "model_reasoning_summary": "none"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +453,91 @@ func TestWatchWaitStartBoundsEvents(t *testing.T) {
 	}
 }
 
+func TestWaitProvisionalHistory(t *testing.T) {
+	for _, snapshot := range []string{"empty", "interrupted", "completed"} {
+		for _, completes := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/settles=%t", snapshot, completes), func(t *testing.T) {
+				daemon(t, func(method string, p object) (object, []object) {
+					switch method {
+					case "thread/resume", "thread/read":
+						return object{"thread": object{"status": object{"type": "active"}}}, nil
+					case "thread/turns/list":
+						var notes []object
+						if completes {
+							notes = []object{completion("other", "wrong"), completion("t", "current")}
+						}
+						if p["itemsView"] == "full" {
+							return object{"data": []object{{"id": "current", "status": "completed", "items": []object{{"type": "agentMessage", "text": "actual reply"}}}}}, nil
+						}
+						if snapshot == "empty" {
+							return object{"rpcFailure": unmaterialized}, notes
+						}
+						id := "current"
+						if snapshot == "completed" {
+							id = "previous"
+						}
+						return object{"data": []object{{"id": id, "status": snapshot}}}, notes
+					default:
+						t.Errorf("unexpected %s", method)
+						return nil, nil
+					}
+				})
+				out, err := Run(t.Context(), control.Request{Command: "wait", ID: "t", Wait: 100 * time.Millisecond})
+				if err != nil || out["finished"] != completes || completes && (out["turnId"] != "current" || out["text"] != "actual reply") {
+					t.Fatalf("wrong settlement: %v, %v", out, err)
+				}
+			})
+		}
+	}
+}
+
+func TestWaitBudgetIncludesRPCs(t *testing.T) {
+	for _, slow := range []string{"thread/resume", "thread/turns/list", "recheck"} {
+		t.Run(slow, func(t *testing.T) {
+			release := make(chan struct{})
+			defer close(release)
+			reads := 0
+			daemon(t, func(method string, p object) (object, []object) {
+				if method == "thread/turns/list" {
+					reads++
+				}
+				if method == slow || slow == "recheck" && reads >= 3 {
+					<-release
+				}
+				if method == "thread/resume" {
+					return object{"thread": object{"status": object{"type": "active"}}}, nil
+				}
+				return object{"data": []object{{"id": "u", "status": "inProgress"}}}, nil
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			out, err := Run(ctx, control.Request{Command: "wait", ID: "t", Wait: 80 * time.Millisecond})
+			if err != nil || ctx.Err() != nil || out["finished"] != false || out["threadId"] != "t" {
+				t.Fatalf("wait outlived budget or lost ID: %v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestReviewTimeoutDoesNotClaimInterruption(t *testing.T) {
+	daemon(t, func(method string, p object) (object, []object) {
+		switch method {
+		case "thread/start":
+			return object{"thread": object{"id": "t"}}, nil
+		case "review/start":
+			return object{"turn": object{"id": "u", "status": "inProgress"}}, nil
+		default:
+			t.Errorf("unexpected %s", method)
+			return nil, nil
+		}
+	})
+	out, err := Run(t.Context(), control.Request{Command: "review", Wait: time.Millisecond})
+	note := str(out["note"])
+	if err != nil || out["finished"] != false || out["turnId"] != "u" || !strings.Contains(note, "may still be running") || !strings.Contains(note, "thread status t") {
+		t.Fatalf("wrong timeout guidance: %v, %v", out, err)
+	}
+}
+
 func TestWaitTimeoutRechecksStoredTurn(t *testing.T) {
 	reads := 0
 	daemon(t, func(method string, p object) (object, []object) {
@@ -341,7 +551,7 @@ func TestWaitTimeoutRechecksStoredTurn(t *testing.T) {
 		}
 		return object{"data": []object{{"id": "u", "status": status, "items": []object{{"type": "agentMessage", "text": "done"}}}}}, nil
 	})
-	out, err := Run(t.Context(), control.Request{Command: "wait", ID: "t", Wait: time.Millisecond})
+	out, err := Run(t.Context(), control.Request{Command: "wait", ID: "t", Wait: 150 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

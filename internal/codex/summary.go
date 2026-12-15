@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -82,6 +83,10 @@ type turn struct {
 func (c *client) turns(id string, limit int, view string) ([]turn, error) {
 	var page struct{ Data []turn }
 	err := c.call("thread/turns/list", object{"threadId": id, "limit": limit, "itemsView": view}, &page)
+	var rpc *rpcError
+	if errors.As(err, &rpc) && strings.Contains(rpc.Message, "is not materialized yet; thread/turns/list is unavailable before first user message") {
+		return nil, nil
+	}
 	return page.Data, err
 }
 
@@ -96,15 +101,39 @@ func (c *client) activeTurn(id string) (string, error) {
 	return "", nil
 }
 
-func (c *client) ended(id, turnID string) (bool, error) {
-	turns, err := c.turns(id, 5, "notLoaded")
+func (s *stream) reconcile(c *client) (bool, error) {
+	turns, err := c.turns(s.id, 5, "notLoaded")
 	if err != nil {
 		return false, err
 	}
+	s.drain(c)
+	if s.completed != nil || s.blocked {
+		return s.completed != nil, nil
+	}
 	for _, t := range turns {
-		if t.ID == turnID {
-			return t.Status != "inProgress", nil
+		if s.turnID != "" && t.ID != s.turnID {
+			continue
 		}
+		if t.Status == "inProgress" {
+			s.turnID = t.ID
+			return false, nil
+		}
+		live, err := c.readThread(s.id)
+		if err != nil {
+			return false, err
+		}
+		s.drain(c)
+		if s.completed != nil {
+			return true, nil
+		}
+		if waiting(live.Status) {
+			s.blocked = true
+		}
+		if s.blocked || live.Status["type"] == "active" {
+			return false, nil
+		}
+		s.turnID = t.ID
+		return true, nil
 	}
 	return false, nil
 }

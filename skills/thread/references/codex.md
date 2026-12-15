@@ -12,7 +12,7 @@ Launch defaults: `--sandbox danger-full-access --ask-for-approval never --approv
 
 `thread review --agent codex --cwd DIR --base main` runs the native review. Omit the target for uncommitted changes. Choose one of `--base`, `--commit` or minimal `--instructions` only when no built-in target fits. Don't restate the reviewer's instructions. Read `review` in the response.
 
-**Keep the client connected.** Background the entire review command for long reviews. Unlike ordinary turns, a review is interrupted when the client disconnects, including on `--wait` expiry.
+Background the entire command for long reviews. A review may keep running after a disconnect or `--wait` timeout. Check `thread status ID` before starting another review. If still active, run `thread wait ID`, then `thread result ID` when it finishes.
 
 ## Stop and archive
 

@@ -80,7 +80,7 @@ Control commands return JSON. Save `threadId` from `start`. The CLI resolves lat
 | Harness | Differences |
 |---|---|
 | [Claude Code](skills/thread/references/claude.md) | `steer` interrupts then resumes. Launch flags are fixed. A timed-out review continues. |
-| [Codex](skills/thread/references/codex.md) | `steer` adds input in-turn. Review requires a connected client. Saved permissions and overrides use `$XDG_STATE_HOME/codexctl/threads.json` (default `~/.local/state/codexctl/threads.json`). |
+| [Codex](skills/thread/references/codex.md) | `steer` adds input in-turn. A timed-out review may still be running. Saved permissions and overrides use `$XDG_STATE_HOME/codexctl/threads.json` (default `~/.local/state/codexctl/threads.json`). |
 | [OMP](skills/thread/references/omp.md) | `start` creates a private RPC worker. `wait` follows native settlement across background work. `archive` closes the worker, retaining history. Only managed workers accept control. |
 
 ### Roles and launch settings

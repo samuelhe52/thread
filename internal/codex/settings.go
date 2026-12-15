@@ -119,6 +119,9 @@ func (c *client) launchSettings(r control.Request) (settings, error) {
 			return nil, err
 		}
 	}
+	for k, v := range r.Config {
+		setOverride(config, k, v)
+	}
 	// review/start has no turn-level inference options.
 	if r.Command == "review" {
 		if r.Effort != "" {
@@ -127,9 +130,6 @@ func (c *client) launchSettings(r control.Request) (settings, error) {
 		if r.ReasoningSummary != "" {
 			config["model_reasoning_summary"] = r.ReasoningSummary
 		}
-	}
-	for k, v := range r.Config {
-		setOverride(config, k, v)
 	}
 	if r.CompactAt > 0 {
 		config["model_auto_compact_token_limit"] = r.CompactAt
@@ -190,6 +190,33 @@ func (c *client) launchSettings(r control.Request) (settings, error) {
 		s["config"] = config
 	}
 	return s, nil
+}
+
+// A mode switch has no saved policy to replay. Apply the session's launch
+// overrides over the daemon's project config, including explicit false values.
+func (c *client) workspacePolicy(cwd string, config object) (object, error) {
+	var base struct{ Config object }
+	if err := c.call("config/read", object{"cwd": cwd}, &base); err != nil {
+		return nil, err
+	}
+	const section = "sandbox_workspace_write"
+	policy := object{"type": "workspaceWrite"}
+	for key, field := range map[string]string{
+		"writable_roots": "writableRoots", "network_access": "networkAccess",
+		"exclude_slash_tmp": "excludeSlashTmp", "exclude_tmpdir_env_var": "excludeTmpdirEnvVar",
+	} {
+		v := obj(base.Config[section])[key]
+		if value, ok := obj(config[section])[key]; ok {
+			v = value
+		}
+		if value, ok := config[section+"."+key]; ok {
+			v = value
+		}
+		if v != nil {
+			policy[field] = v
+		}
+	}
+	return policy, nil
 }
 
 // thread/start and thread/resume take a mode; turn/start requires the exact

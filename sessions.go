@@ -59,7 +59,6 @@ func target(ctx context.Context, ref, agent string) (control.Target, error) {
 		rows, err := backends[a].targets(ctx)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", a, err))
-			continue
 		}
 		for _, t := range rows {
 			if t.ID != "" && (id && strings.HasPrefix(strings.ToLower(t.ID), key) || strings.EqualFold(t.ShortID, key) || !id && strings.EqualFold(t.Name, key)) {

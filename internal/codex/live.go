@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -42,13 +43,14 @@ func Live(ctx context.Context, target string) ([]control.Target, error) {
 	defer c.close()
 	params := object{}
 	var targets []control.Target
+	var failures []error
 	for {
 		var page struct {
 			Data       []string
 			NextCursor string
 		}
 		if err := c.call("thread/loaded/list", params, &page); err != nil {
-			return nil, err
+			return targets, errors.Join(append(failures, err)...)
 		}
 		for _, id := range page.Data {
 			if target != "" && id != target {
@@ -56,12 +58,19 @@ func Live(ctx context.Context, target string) ([]control.Target, error) {
 			}
 			th, err := c.readThread(id)
 			if err != nil {
-				return nil, err
+				var rpc *rpcError
+				if !errors.As(err, &rpc) {
+					return targets, errors.Join(append(failures, err)...)
+				}
+				// A single archived or unreadable entry must not hide peers.
+				failures = append(failures, fmt.Errorf("%s: %w", id, err))
+				continue
 			}
 			status := str(th.Status["type"])
 			switch status {
 			case "":
-				return nil, fmt.Errorf("thread/read: missing status for %s", id)
+				failures = append(failures, fmt.Errorf("thread/read: missing status for %s", id))
+				continue
 			case "notLoaded":
 				continue
 			case "active":
@@ -82,7 +91,7 @@ func Live(ctx context.Context, target string) ([]control.Target, error) {
 			}
 		}
 		if page.NextCursor == "" {
-			return targets, nil
+			return targets, errors.Join(failures...)
 		}
 		params["cursor"] = page.NextCursor
 	}

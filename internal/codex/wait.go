@@ -3,6 +3,7 @@ package codex
 import (
 	"fmt"
 	"maps"
+	"time"
 
 	"github.com/samuelhe52/thread/internal/control"
 )
@@ -29,20 +30,36 @@ func (c *client) wait(r control.Request, saved settings) (object, error) {
 		}
 		return blocked(out), nil
 	}
-	if len(turns) == 0 {
-		s := stream{id: r.ID, stopOnBlock: true, chars: r.Chars}
-		s.drain(c)
-		if s.blocked {
-			if len(s.errors) != 0 {
-				out["errors"] = s.errors
-			}
+	// At launch the newest stored turn may be missing, provisionally
+	// interrupted or even the previous reply. Only bind to a known live ID.
+	if len(turns) > 0 && turns[0].Status == "inProgress" {
+		return c.waitTurn(r, out, turns[0].ID, false)
+	}
+	if reply.Thread.Status["type"] != "active" {
+		live, err := c.readThread(r.ID)
+		if err != nil {
+			return out, err
+		}
+		if waiting(live.Status) {
 			return blocked(out), nil
 		}
-		out["finished"] = true
-		out["note"] = "thread has no turns"
-		return out, nil
+		if live.Status["type"] != "active" {
+			if len(turns) > 0 {
+				return c.waitTurn(r, out, turns[0].ID, true)
+			}
+			s := stream{id: r.ID, stopOnBlock: true}
+			s.drain(c)
+			if s.blocked {
+				if len(s.errors) > 0 {
+					out["errors"] = s.errors
+				}
+				return blocked(out), nil
+			}
+			out["finished"], out["note"] = true, "thread has no turns"
+			return out, nil
+		}
 	}
-	return c.waitTurn(r, out, turns[0].ID, turns[0].Status != "inProgress")
+	return c.waitTurn(r, out, "", false)
 }
 
 func blocked(out object) object {
@@ -54,35 +71,51 @@ func blocked(out object) object {
 
 func (c *client) waitTurn(r control.Request, out object, turnID string, done bool) (object, error) {
 	review := r.Command == "review"
-	out["turnId"] = turnID
+	out["turnId"] = optional(turnID)
 	s := stream{id: r.ID, turnID: turnID, chars: r.Chars, stopOnBlock: !review}
 	s.drain(c)
 	done = done || s.completed != nil
-	// A turn can finish before we subscribe. Check the durable status before
-	// blocking and again on timeout, without disconnecting an inline review.
-	if !done && !review && !s.blocked {
+	// A newly launched turn is already subscribed. Its initial history can
+	// be missing or say interrupted before the first message reaches disk.
+	// Only a separate wait needs to reconcile an existing turn with history.
+	if !done && r.Command == "wait" && !s.blocked {
 		var err error
-		done, err = c.ended(r.ID, turnID)
+		done, err = s.reconcile(c)
 		if err != nil {
 			return out, err
 		}
-	}
-	if !done {
-		if err := s.listen(c, r.Wait); err != nil {
-			return out, err
-		}
-		done = s.completed != nil
-		if !done && !review && !s.blocked {
-			var err error
-			done, err = c.ended(r.ID, turnID)
-			if err != nil {
-				return out, err
+		if !done && r.Wait > 0 && !s.blocked {
+			// Reserve a small part of the same budget for a missed event.
+			// If still active afterwards, listen through the actual deadline.
+			deadline, _ := c.ctx.Deadline()
+			left := time.Until(deadline)
+			if beforeCheck := left - min(left/10, 250*time.Millisecond); beforeCheck > 0 {
+				if err := s.listen(c, beforeCheck); err != nil {
+					return out, err
+				}
+				if s.completed == nil && !s.blocked {
+					done, err = s.reconcile(c)
+					if err != nil {
+						return out, err
+					}
+				}
 			}
 		}
 	}
-	if s.completed == nil {
-		s.drain(c)
+	if !done && s.completed == nil && !s.blocked {
+		duration := r.Wait
+		if r.Command == "wait" {
+			duration = 0
+		} // Run owns the absolute deadline.
+		if err := s.listen(c, duration); err != nil {
+			return out, err
+		}
 	}
+	if s.completed != nil {
+		s.turnID = str(s.completed["id"])
+	}
+	turnID = s.turnID
+	out["turnId"] = optional(turnID)
 	out["finished"] = done || s.completed != nil
 	if len(s.errors) != 0 {
 		out["errors"] = s.errors
@@ -92,7 +125,7 @@ func (c *client) waitTurn(r control.Request, out object, turnID string, done boo
 			return blocked(out), nil
 		}
 		if review {
-			out["note"] = fmt.Sprintf("review did not finish within %s and was interrupted when the client disconnected", r.Wait)
+			out["note"] = fmt.Sprintf("review timed out after %s and may still be running; check `thread status %s` before starting another review", r.Wait, r.ID)
 		} else {
 			out["note"] = fmt.Sprintf("turn still running after %s; it keeps running. Run `thread wait %s` again, or `watch` for live events", r.Wait, r.ID)
 		}

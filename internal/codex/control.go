@@ -12,6 +12,27 @@ import (
 // Run performs one command on the existing daemon. Launch and review create a
 // thread; all other thread operations take an already resolved full id.
 func Run(ctx context.Context, r control.Request) (control.Result, error) {
+	if r.Command != "wait" || r.Wait == 0 {
+		return run(ctx, r)
+	}
+	// A bounded observation includes connection setup, history and the final
+	// summary. Only our own deadline is an ordinary timeout, not cancellation.
+	expired := errors.New("wait budget expired")
+	ctx, cancel := context.WithTimeoutCause(ctx, r.Wait, expired)
+	defer cancel()
+	out, err := run(ctx, r)
+	if err != nil && context.Cause(ctx) == expired {
+		if out == nil {
+			out = object{"threadId": r.ID}
+		}
+		out["finished"] = false
+		out["note"] = fmt.Sprintf("wait timed out after %s; run `thread wait %s` again", r.Wait, r.ID)
+		return out, nil
+	}
+	return out, err
+}
+
+func run(ctx context.Context, r control.Request) (control.Result, error) {
 	if err := validate(r); err != nil {
 		return nil, err
 	}
@@ -187,6 +208,13 @@ func (c *client) queue(r control.Request, s settings, deadline time.Time) (objec
 	}
 	// Resume restores only accepted pins. Applying new permissions to the
 	// live session here would survive even a rejected turn/start.
+	if first(r.Sandbox, str(s["sandbox"])) == "workspace-write" && (s["sandbox"] != "workspace-write" || s["sandboxPolicy"] == nil) {
+		policy, err := c.workspacePolicy(th.Cwd, obj(s["config"]))
+		if err != nil {
+			return nil, err
+		}
+		s["sandbox"], s["sandboxPolicy"] = "workspace-write", policy
+	}
 	s.pin(r)
 	if err := s.checkPolicy(obj(s["sandboxPolicy"])); err != nil {
 		return nil, err
@@ -199,7 +227,14 @@ func (c *client) queue(r control.Request, s settings, deadline time.Time) (objec
 			return nil, err
 		}
 		if active == "" {
-			break
+			// An initial rollout can briefly omit the daemon's active turn.
+			live, err := c.readThread(r.ID)
+			if err != nil {
+				return nil, err
+			}
+			if live.Status["type"] != "active" {
+				break
+			}
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
