@@ -11,18 +11,18 @@ A pasted ID is a request to read that session, even without accompanying text. U
 
 `read` is capped at 12k characters by default, so don't pipe it through `head` or `tail`. Use the footer commands to recover trimmed material.
 
-| Need | Command |
-|---|---|
+| Need                           | Command                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------ |
 | Open sessions and current work | `thread live` (also `--running`, `--waiting`, `--here`, `--all` for subagents) |
-| Recent history | `thread list --since 2d` |
-| Locate a conversation | `thread find 'phrase' --since 7d` (`--in all` includes tool output) |
-| Turn index | `thread meta ID` |
-| Individual tool calls | `thread read ID --tools` |
-| One turn, results and patches | `thread read ID --turns 5 --outputs` |
-| Latest turns | `thread read ID --turns -3` |
-| Evidence for a claim | `thread grep ID 'PATTERN'` (`-i`, `--in outputs`) |
-| File-tool edits | `thread changes ID --diff` (look for shell writes in `read` or `grep`) |
-| Recorded token use | `thread usage ID` or `thread usage --since 12h --by agent` |
+| Recent history                 | `thread list --since 2d`                                                       |
+| Locate a conversation          | `thread find 'phrase' --since 7d` (`--in all` includes tool output)            |
+| Turn index                     | `thread meta ID`                                                               |
+| Individual tool calls          | `thread read ID --tools`                                                       |
+| One turn, results and patches  | `thread read ID --turns 5 --outputs`                                           |
+| Latest turns                   | `thread read ID --turns -3`                                                    |
+| Evidence for a claim           | `thread grep ID 'PATTERN'` (`-i`, `--in outputs`)                              |
+| File-tool edits                | `thread changes ID --diff` (look for shell writes in `read` or `grep`)         |
+| Recorded token use             | `thread usage ID` or `thread usage --since 12h --by agent`                     |
 
 A runtime error on stderr isn't an empty roster. `running?` is a transcript estimate, `open` means activity is unknown. To read only new activity, use the footer's `--since` command. Report missing usage as unavailable, not zero.
 
@@ -34,7 +34,7 @@ Read the harness reference before launching or controlling a session: [Claude](r
 
 `thread roles` lists launch presets. `start` uses the default role, and `review` uses the `review` role if it fits the chosen harness; `queue` applies a role only when given one. Override a preset's model, permissions or configuration only when the user asks. `--dry-run` shows the resolved options.
 
-Control only sessions the user identified or you started. Never widen permissions to work around a failure. Delegation doesn't grant extra authority to edit, commit, push or act remotely. Put the user's constraints verbatim first in the prompt.
+Control only sessions the user identified or you started. Never widen permissions to work around a failure. Delegation doesn't grant extra authority to edit, commit, push or act remotely.
 
 ```sh
 thread start --role worker --cwd DIR PROMPT   # `-` reads the prompt from stdin
