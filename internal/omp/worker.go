@@ -18,7 +18,8 @@ import (
 
 type worker struct {
 	monitor
-	rpc *rpc
+	rpc   *rpc
+	saved *history.Entry
 	// Serialize mutating commands, never waits, discovery or snapshots.
 	mutate   chan struct{}
 	shutdown func() error
@@ -36,19 +37,13 @@ func (w *worker) initialize(ctx context.Context, r control.Request) error {
 			return err
 		}
 	}
-	var state sessionState
-	if err := w.rpc.call(ctx, "get_state", nil, &state); err != nil {
+	state, err := w.idleState(ctx)
+	if err != nil {
 		return err
 	}
-	if state.IsSettled == nil {
-		return errors.New("OMP RPC lacks native session settlement; update omp")
-	}
-	if !*state.IsSettled {
-		return errors.New("new OMP session is already busy")
-	}
-	if state.SessionFile != "" && (r.Profile != "" || r.Env["PI_CODING_AGENT_DIR"] != "" || r.Env["HOME"] != "") {
-		if err := history.RememberOMPTranscript(state.SessionID, state.SessionFile); err != nil {
-			return fmt.Errorf("index OMP transcript: %w", err)
+	if w.saved == nil {
+		if err := rememberLaunch(r, state); err != nil {
+			return err
 		}
 	}
 	w.mu.Lock()
@@ -93,14 +88,22 @@ func (w *worker) prompt(ctx context.Context, r control.Request) (control.Result,
 	return out, nil
 }
 
-func (w *worker) configure(ctx context.Context, r control.Request) error {
-	if r.Tier != "" || r.CompactAt != 0 || len(r.Config) != 0 {
+func validateQueue(r control.Request) error {
+	if r.Tier != "" || r.CompactAt != 0 || len(r.Config) != 0 || len(r.Env) != 0 || r.Profile != "" ||
+		r.Approval != "" || len(r.Tools) != 0 || len(r.AddDirs) != 0 || r.AppendSystemPrompt != "" || r.Name != "" {
 		return errors.New("OMP tier, compaction and settings are launch-only; use start")
 	}
 	switch r.Effort {
 	case "", "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto":
 	default:
 		return fmt.Errorf("invalid OMP thinking level %q", r.Effort)
+	}
+	return nil
+}
+
+func (w *worker) configure(ctx context.Context, r control.Request) error {
+	if err := validateQueue(r); err != nil {
+		return err
 	}
 	if r.Model != "" {
 		provider, id, ok := strings.Cut(r.Model, "/")
@@ -120,8 +123,8 @@ func (w *worker) configure(ctx context.Context, r control.Request) error {
 		}
 	}
 	if r.Model != "" || r.Effort != "" {
-		var state sessionState
-		if err := w.rpc.call(ctx, "get_state", nil, &state); err != nil {
+		state, err := w.idleState(ctx)
+		if err != nil {
 			return err
 		}
 		w.mu.Lock()
@@ -213,7 +216,7 @@ func (w *worker) command(ctx context.Context, r control.Request) (control.Result
 	}
 }
 
-// Serve is the private, detached half of start. Its stdin is a duplex Unix
+// Serve is the private, detached half of start and resume. Its stdin is a duplex Unix
 // socket inherited from the launcher. No secrets or prompts travel in argv.
 func Serve(args []string) error {
 	if len(args) != 0 {
@@ -233,11 +236,19 @@ func Serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	if r.Command != "start" {
-		return errors.New("expected OMP start request")
-	}
 	w := &worker{monitor: monitor{next: newTurn(1)}, mutate: make(chan struct{}, 1)}
-	w.rpc, err = openRPC(startup, r, w.observe)
+	launch := r
+	switch r.Command {
+	case "start":
+	case "queue":
+		launch, w.saved, err = resumeLaunch(r)
+		if err != nil {
+			return reply(boot, response{}, err)
+		}
+	default:
+		return reply(boot, response{}, errors.New("expected OMP start or queue request"))
+	}
+	w.rpc, err = openRPC(startup, launch, w.observe)
 	if err != nil {
 		return reply(boot, response{}, err)
 	}
@@ -254,8 +265,21 @@ func Serve(args []string) error {
 		return err
 	})
 	defer w.shutdown()
-	if err := w.initialize(startup, r); err != nil {
+	if w.saved != nil {
+		if err := w.switchSession(startup, &r); err != nil {
+			return reply(boot, response{}, err)
+		}
+	}
+	if err := w.initialize(startup, launch); err != nil {
 		return reply(boot, response{}, err)
+	}
+	if w.saved != nil {
+		if err := w.configure(startup, r); err != nil {
+			return reply(boot, response{}, err)
+		}
+		if err := history.CheckOMPPeers(startup, r.ID, w.rpc.cmd.Process.Pid); err != nil {
+			return reply(boot, response{}, err)
+		}
 	}
 	listener, err = listen(w.target.ID)
 	if err != nil {
@@ -264,6 +288,15 @@ func Serve(args []string) error {
 	out, err := w.prompt(startup, r)
 	if err != nil && !errors.Is(err, errUnconfirmed) {
 		return reply(boot, response{Result: out}, err)
+	}
+	if w.saved != nil {
+		// Admission can be the first write. Check even if the launcher went
+		// away after sending: never serve a sibling under the original ID.
+		if _, check := w.state(ctx); check != nil {
+			w.rpc.kill()
+			w.shutdown()
+			return reply(boot, response{}, fmt.Errorf("OMP submission outcome unknown; worker stopped, inspect history before retrying: %w", check))
+		}
 	}
 	// Once submitted, the worker belongs to the session, not the launcher.
 	// It remains discoverable even if the launcher closed the bootstrap socket.

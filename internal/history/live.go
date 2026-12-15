@@ -52,8 +52,32 @@ func claudeLive() []control.Target {
 	}
 	return out
 }
+func meshDir() string {
+	return first(os.Getenv("OMP_DAEMON_DIR"), filepath.Join(Home(""), ".omp", "run", "daemon"))
+}
+
+// CheckOMPPeers also catches an idle process that has opened the session but
+// hasn't written to it yet. Only the RPC process doing the resume is ours.
+func CheckOMPPeers(ctx context.Context, id string, pid int) error {
+	peers, err := mesh(ctx)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Stat(filepath.Join(meshDir(), "daemon.sock")); errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("cannot verify OMP session ownership in the mesh: %w", err)
+	}
+	for _, peer := range peers {
+		if peer.ID == id && peer.PID != pid {
+			return fmt.Errorf("OMP session %s is already open in another process (pid %d); nothing was queued", id, peer.PID)
+		}
+	}
+	return nil
+}
+
 func mesh(ctx context.Context) ([]control.Target, error) {
-	root := first(os.Getenv("OMP_DAEMON_DIR"), filepath.Join(Home(""), ".omp", "run", "daemon"))
+	root := meshDir()
 	token, err := os.ReadFile(filepath.Join(root, "token"))
 	if err != nil {
 		return nil, err
@@ -90,7 +114,10 @@ func mesh(ctx context.Context) ([]control.Target, error) {
 	if err != nil {
 		return nil, err
 	}
-	units := array(object(room["result"])["units"])
+	units, ok := object(room["result"])["units"].([]any)
+	if !ok {
+		return nil, errors.New("invalid OMP agents list")
+	}
 	if len(units) == 0 {
 		return nil, nil
 	}
@@ -102,11 +129,12 @@ func mesh(ctx context.Context) ([]control.Target, error) {
 	if err = dec.Decode(&roster); err != nil {
 		return nil, err
 	}
-	if roster["t"] != "roster" {
+	peers, ok := roster["peers"].([]any)
+	if roster["t"] != "roster" || !ok {
 		return nil, errors.New("expected an OMP roster")
 	}
 	var out []control.Target
-	for _, v := range array(roster["peers"]) {
+	for _, v := range peers {
 		p := object(v)
 		id := str(p["sessionId"])
 		if m := ompFile.FindStringSubmatch(str(p["sessionFile"])); id == "" && m != nil {

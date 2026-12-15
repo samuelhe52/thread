@@ -1,4 +1,4 @@
-// Package omp controls one native OMP RPC subprocess per managed session.
+// Package omp controls managed RPC workers and opt-in foreground OMP sessions.
 package omp
 
 import (
@@ -103,6 +103,20 @@ func listen(id string) (*net.UnixListener, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A crashed supervisor can leave its socket behind. Resumes for an ID
+	// are serialized by the queue lock. Never unlink a responding listener.
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSocket != 0 {
+		conn, dialErr := net.DialTimeout("unix", path, time.Second)
+		if dialErr == nil {
+			conn.Close()
+		} else if errors.Is(dialErr, syscall.ECONNREFUSED) {
+			if now, err := os.Lstat(path); err == nil && os.SameFile(st, now) {
+				if err := os.Remove(path); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, err
@@ -118,21 +132,56 @@ func unavailable(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
-func request(ctx context.Context, dir string, r control.Request) (response, error) {
-	path, err := address(dir, r.ID)
-	if err != nil {
-		return response{}, err
-	}
+func dial(ctx context.Context, path string) (net.Conn, error) {
 	dialer := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", path)
-	if err != nil {
-		return response{}, err
-	}
-	return exchange(ctx, conn, r)
+	return dialer.DialContext(ctx, "unix", path)
 }
 
-// Targets discovers managed workers without starting omp or reading any
-// transcript. Sockets orphaned by a hard kill are not live sessions.
+// Each TUI publishes a separate socket even when two terminals have the
+// same conversation open. Never guess which terminal should receive input.
+func connect(ctx context.Context, dir, id string) (net.Conn, error) {
+	path, err := address(dir, id)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dial(ctx, path)
+	if err != nil && !unavailable(err) {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if conn != nil {
+			conn.Close()
+		}
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSocket == 0 || !strings.HasPrefix(e.Name(), id+".") || !strings.HasSuffix(e.Name(), ".tui") {
+			continue
+		}
+		tui, err := dial(ctx, filepath.Join(dir, e.Name()))
+		if unavailable(err) {
+			continue
+		}
+		if conn != nil {
+			conn.Close()
+			if tui != nil {
+				tui.Close()
+			}
+			return nil, fmt.Errorf("multiple OMP owners for %s; close the duplicate session", id)
+		}
+		if err != nil {
+			return nil, err
+		}
+		conn = tui
+	}
+	if conn == nil {
+		return nil, os.ErrNotExist
+	}
+	return conn, nil
+}
+
+// Targets discovers managed workers and connected TUIs without starting OMP.
 func Targets(ctx context.Context) ([]control.Target, error) {
 	dir, err := socketDir(false)
 	if errors.Is(err, os.ErrNotExist) {
@@ -150,13 +199,20 @@ func Targets(ctx context.Context) ([]control.Target, error) {
 	var targets []control.Target
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".sock")
+		if !ok && strings.HasSuffix(e.Name(), ".tui") {
+			id, _, ok = strings.Cut(e.Name(), ".")
+		}
 		if !ok || e.Type()&os.ModeSocket == 0 {
 			continue
 		}
-		v, err := request(ctx, dir, control.Request{Command: "target", ID: id})
+		conn, err := dial(ctx, filepath.Join(dir, e.Name()))
 		if unavailable(err) {
 			continue
 		}
+		if err != nil {
+			return targets, err
+		}
+		v, err := exchange(ctx, conn, control.Request{Command: "target", ID: id})
 		if err != nil {
 			return targets, err
 		}
@@ -223,16 +279,27 @@ func start(ctx context.Context, r control.Request) (control.Result, error) {
 	return v.Result, nil
 }
 
-// Run sends a command to a managed OMP worker or launches a fresh one.
+// Run prefers a live owner. Only queue may resume an inactive conversation.
 func Run(ctx context.Context, r control.Request) (control.Result, error) {
 	switch r.Command {
 	case "models":
 		return models(ctx, r)
 	case "start":
 		return start(ctx, r)
+	case "queue":
+		deadline := time.Now().Add(r.Previous)
+		lock, err := control.LockQueue(ctx, "omp", r.ID, deadline)
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+		r.Previous = max(0, time.Until(deadline))
 	}
 	dir, err := socketDir(false)
-	var v response
+	var conn net.Conn
+	if err == nil {
+		conn, err = connect(ctx, dir, r.ID)
+	}
 	if err == nil {
 		// Give the supervisor time to return a native timeout result first.
 		if r.Command != "wait" && r.Command != "watch" || r.Wait > 0 {
@@ -249,14 +316,19 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 			ctx, cancel = context.WithTimeout(ctx, budget)
 			defer cancel()
 		}
-		v, err = request(ctx, dir, r)
+		// A lost response is not a failed dial. Never resubmit to another owner.
+		v, err := exchange(ctx, conn, r)
+		return v.Result, err
 	}
-	if unavailable(err) {
-		note := fmt.Sprintf("no thread-managed OMP worker for %s; use thread read %s for saved history", r.ID, r.ID)
-		if r.Command == "status" {
-			return control.Result{"threadId": r.ID, "threadStatus": "disconnected", "note": note}, nil
-		}
-		return nil, errors.New(note)
+	if !unavailable(err) {
+		return nil, err
 	}
-	return v.Result, err
+	if r.Command == "queue" {
+		return start(ctx, r)
+	}
+	note := fmt.Sprintf("no managed worker or connected OMP TUI for %s; use thread read %s for saved history", r.ID, r.ID)
+	if r.Command == "status" {
+		return control.Result{"threadId": r.ID, "threadStatus": "disconnected", "note": note}, nil
+	}
+	return nil, errors.New(note)
 }

@@ -45,6 +45,7 @@ Control (Claude, Codex, OMP):
   archive ID         Archive or close the worker; may end processes
   models --agent A   Supported models and inference settings
   roles              Configured launch presets
+  omp install        Enable foreground OMP control [--profile NAME]
 
 Use thread COMMAND --help for flags. REF accepts an ID, unique prefix, title,
 transcript path, or codex://threads/ link. Control commands emit JSON.`
@@ -67,6 +68,17 @@ func run(ctx context.Context, args []string) int {
 	switch cmd {
 	case "_omp":
 		err = omp.Serve(args)
+	case "omp":
+		controlCmd = true
+		f := flags("omp", "install [--profile NAME]")
+		profile := f.String("profile", "", "install for a named OMP profile")
+		if err = f.Parse(args); err == nil {
+			if f.NArg() != 1 || f.Arg(0) != "install" {
+				err = errors.New("usage: thread omp install [--profile NAME]")
+			} else {
+				data, err = omp.Install(*profile)
+			}
+		}
 	case "read", "meta", "grep", "changes", "find", "list", "live", "usage":
 		err = historyCmd(ctx, cmd, args)
 	case "start", "review", "models", "roles", "steer", "queue", "wait", "watch", "status", "result", "stop", "archive":

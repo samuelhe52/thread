@@ -49,6 +49,7 @@ type sessionState struct {
 
 type frame struct {
 	Type, ID, Status, ToolName, Intent, Title, Text, Level, ThinkingLevel string
+	Source                                                               string
 	Data, Error, Message, Args                                            json.RawMessage
 	Success, AgentInvoked, SessionSettled, IsError                        bool
 	SupportedProtocolVersions                                             []int
@@ -182,8 +183,9 @@ func openRPC(ctx context.Context, r control.Request, observe func(frame)) (*rpc,
 		return nil, err
 	}
 	p := &rpc{cmd: cmd, in: in.(*os.File), out: out, dir: dir, done: make(chan struct{}), ready: make(chan frame, 1), pending: make(map[string]chan frame)}
+	pinned := r.Command == "queue"
 	go func() {
-		err := p.read(observe)
+		err := p.read(observe, pinned)
 		if !errors.Is(err, io.EOF) {
 			p.kill()
 		}
@@ -213,13 +215,18 @@ func openRPC(ctx context.Context, r control.Request, observe func(frame)) (*rpc,
 	return p, nil
 }
 
-func (p *rpc) read(observe func(frame)) error {
+func (p *rpc) read(observe func(frame), pinned bool) error {
 	s := bufio.NewScanner(p.out)
 	s.Buffer(nil, 1<<20+1)
 	for {
 		f, err := readFrame(s)
 		if err != nil {
 			return err
+		}
+		// A delayed write can lose ownership after the admission check.
+		// OMP emits this unfiltered notice when it moves to a sibling.
+		if pinned && f.Type == "notice" && f.Source == "session-persistence" && f.Level == "warning" {
+			return errors.New("OMP moved to another session; submission outcome unknown, inspect history before retrying")
 		}
 		switch f.Type {
 		case "ready":

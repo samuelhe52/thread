@@ -81,7 +81,24 @@ Control commands return JSON. Save `threadId` from `start`. The CLI resolves lat
 |---|---|
 | [Claude Code](skills/thread/references/claude.md) | `steer` interrupts then resumes. Launch flags are fixed. A timed-out review continues. |
 | [Codex](skills/thread/references/codex.md) | `steer` adds input in-turn. A timed-out review may still be running. Saved permissions and overrides use `$XDG_STATE_HOME/codexctl/threads.json` (default `~/.local/state/codexctl/threads.json`). |
-| [OMP](skills/thread/references/omp.md) | `start` creates a private RPC worker. `wait` follows native settlement across background work. `archive` closes the worker, retaining history. Only managed workers accept control. |
+| [OMP](skills/thread/references/omp.md) | `start` creates a private RPC worker. `queue` can resume an inactive conversation. An optional extension lets you control a foreground terminal in place. |
+
+### OMP sessions
+
+`thread queue ID MESSAGE` continues a managed worker or a connected foreground session. For a saved, inactive main session it launches a managed worker in the recorded working directory. Use the session ID or a unique prefix. `wait` includes background work that can wake the agent. `archive` closes a managed worker without deleting its history.
+
+On resume, OMP restores the saved model. Sessions without a recorded `thread` launch use current OMP defaults for permissions. For managed launches, `thread` saves the profile, tool and approval restrictions and other reusable settings under `$XDG_STATE_HOME/thread/omp` (default `~/.local/state/thread/omp`). It refuses automatic resume for launches with `--env`, `--append-system-prompt` or `-c` settings other than `providers.cacheWarming` rather than save sensitive values or silently drop settings.
+
+To let `thread` interact with an open OMP terminal, install the extension and restart OMP:
+
+```sh
+thread omp install                  # default profile
+thread omp install --profile work   # named profile
+```
+
+The extension allows local processes running as your user to read live activity, submit prompts and interrupt work. It does not publish a sharing link. `status`, `watch`, `result`, `wait`, `queue`, `steer` and `stop` work alongside the terminal user. Answer questions and approvals, change settings and close the session in the terminal. `archive` and `stop --kill-processes` are refused. To disable the extension, remove the file at the printed path and restart OMP.
+
+A mesh listing alone doesn't grant control. Externally launched background sessions are unsupported. You can't attach an OMP terminal to a managed worker; archive it before reopening the conversation with `omp --resume ID`.
 
 ### Roles and launch settings
 
@@ -127,9 +144,9 @@ When the view is over budget, `read` shortens older material first. Tool calls a
 
 ### Live sessions
 
-`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), the OMP mesh (`OMP_DAEMON_DIR`) and managed OMP workers. It doesn't start daemons. Standalone Codex sessions and unmanaged OMP instances outside the mesh aren't visible.
+`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), the OMP mesh (`OMP_DAEMON_DIR`), managed OMP workers and connected OMP terminals. It doesn't start daemons. Standalone Codex sessions and OMP instances outside all three discovery sources aren't visible.
 
-For Antigravity, `thread live --agent agy` checks which conversations `agy conversations list` reports as open, then uses the saved summary to distinguish running from idle. That summary can lag. `open` means the session is present but its activity is unknown. Neither AGY nor OMP reports a separate waiting-for-input state here.
+For Antigravity, `thread live --agent agy` checks which conversations `agy conversations list` reports as open, then uses the saved summary to distinguish running from idle. That summary can lag. `open` means the session is present but its activity is unknown. `live --waiting` includes questions, approvals and plan reviews in connected OMP terminals. Mesh-only OMP sessions and AGY don't report a separate waiting-for-input state.
 
 Use `--agent` to query just one runtime, `--cwd` to select a directory tree, or `--all` to include subagents. `live` and `list --running` report unavailable runtimes on stderr and keep results from the others. Ordinary `list`, `read`, and `meta` still work offline: `running?` means a recent unfinished turn, not confirmed activity.
 

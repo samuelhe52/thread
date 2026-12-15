@@ -584,6 +584,245 @@ class ControlTests(Base):
             f.write(f"#!{sys.executable}\nimport json, os, subprocess, sys\n{body}\n")
         os.chmod(path, 0o700)
 
+    def saved_omp(self, case="idle", gate=0):
+        cwd = os.path.realpath(os.path.join(self.tmp, "saved project"))
+        os.makedirs(cwd, exist_ok=True)
+        root = "profile" if case == "managed" else "omp"
+        path = os.path.join(self.tmp, root, "sessions", "-saved-project", f"saved_{OMP_ID}.jsonl")
+        other = OMP_ID[:-1] + "9"
+        rows = omp_rows()
+        rows[1].update(version=3, cwd=cwd, id=other if case == "wrong-header" else OMP_ID)
+        if case == "missing-cwd":
+            rows[1]["cwd"] = os.path.join(cwd, "deleted")
+        rows[2]["model"] = "saved/omp-model"
+        rows[3] = dict(type="thinking_level_change", id="x0", parentId="m0", timestamp=iso(0), thinkingLevel="high")
+        write_jsonl(path, rows)
+        self.omp_log = os.path.join(self.tmp, "native.jsonl")
+        write_jsonl(self.omp_log, [])
+        if "THREAD_OMP_BIN" not in self.env:
+            self.env["THREAD_OMP_BIN"] = os.environ.get("THREAD_OMP_BIN")
+            bindir = os.path.join(self.tmp, "bin")
+            os.mkdir(bindir)
+            os.environ["PATH"] = bindir + os.pathsep + os.environ["PATH"]
+            os.environ["THREAD_OMP_BIN"] = os.path.join(bindir, "omp")
+        exe = os.environ["THREAD_OMP_BIN"]
+        with open(exe, "w") as f:
+            f.write(f'''#!{sys.executable}
+import json, os, socket, sys
+sid, other, path = {OMP_ID!r}, {other!r}, {path!r}
+case, gate, log = {case!r}, {gate}, {self.omp_log!r}
+fresh = os.path.join(os.path.dirname(path), "fresh_" + other + ".jsonl")
+state = dict(sessionId=other, sessionFile=fresh, isSettled=True,
+             model=dict(provider="default", id="fresh-model"), thinkingLevel="off")
+
+def record(*event):
+    with open(log, "a") as dest:
+        print(json.dumps(event), file=dest)
+
+def emit(**data):
+    print(json.dumps(data), flush=True)
+
+def lease(ids):
+    result = dict(held=[], unknown=[])
+    if case == "malformed":
+        return dict(held=[])
+    if sid in ids:
+        if case in ("held", "unknown"):
+            result[case].append(sid)
+        elif state["sessionFile"] != fresh:
+            # Even if another writer forced us onto a sibling, the requested ID is held.
+            result["held"].append(sid)
+    return result
+
+def restore():
+    with open(path) as src:
+        _, header, model, effort = [json.loads(next(src)) for _ in range(4)]
+    provider, name = model["model"].split("/")
+    state.update(sessionId=header["id"], sessionFile=path, model=dict(provider=provider, id=name),
+                 thinkingLevel=effort["thinkingLevel"], isSettled=case != "busy")
+    if case == "fork":
+        state["sessionId"] = other
+    if case == "redirect":
+        state["sessionFile"] = os.path.join(os.path.dirname(path), "copy_" + sid + ".jsonl")
+
+if sys.argv[1:3] == ["session", "lease"]:
+    emit(**lease(sys.argv[3:]))
+    sys.exit()
+if case in ("managed", "started") and not os.path.getsize(log):
+    restore()
+emit(type="ready")
+for line in sys.stdin:
+    req = json.loads(line)
+    cmd = req["type"]
+    response = dict(type="response", command=cmd, id=req["id"], success=True)
+    if cmd == "get_session_lease":
+        response["data"] = lease(req["sessionIds"])
+    elif cmd == "switch_session":
+        first = not os.path.getsize(log)
+        record("open", req.get("sessionPath"))
+        if gate and first:
+            with socket.create_connection(("127.0.0.1", gate), 5) as ready:
+                ready.recv(1)
+        if os.path.realpath(req.get("sessionPath", "")) != os.path.realpath(path):
+            response.update(success=False, error="not the indexed transcript")
+        else:
+            restore()
+            if "modelId" in req:
+                state["model"] = dict(provider=req["provider"], id=req["modelId"])
+            response["data"] = dict(cancelled=case == "cancelled")
+    elif cmd == "get_state":
+        response["data"] = state
+    elif cmd == "set_model":
+        state["model"] = dict(provider=req["provider"], id=req["modelId"])
+    elif cmd == "set_thinking_level":
+        state["thinkingLevel"] = req["level"]
+    elif cmd in ("prompt", "steer", "follow_up", "abort_and_prompt", "resume"):
+        record(cmd, req.get("message"), state["sessionId"], os.getcwd(), state["model"], state["thinkingLevel"])
+        if case not in ("idle", "managed", "started", "moved-on-write"):
+            # Record an unsafe submission, but never leave a detached worker on the wrong ID.
+            response.update(success=False, error="unexpected submission")
+            emit(**response)
+            continue
+        if case == "managed":
+            with open(sys.argv[sys.argv.index("--config") + 1]) as src:
+                config = json.load(src)
+            record("options", *(sys.argv[sys.argv.index(k) + 1] if k in sys.argv else None
+                                for k in ("--profile", "--tools", "--approval-mode")),
+                   config.get("providers", dict()).get("cacheWarming"))
+        if case == "moved-on-write":
+            state.update(sessionId=other, sessionFile=path + ".fork")
+        state["isSettled"] = False
+    emit(**response)
+    if cmd == "prompt":
+        emit(type="agent_start")
+        emit(type="agent_end", yielded=True)
+        emit(type="prompt_result", id=req["id"], agentInvoked=True, status="completed", sessionSettled=False)
+    elif cmd == "steer":
+        emit(type="agent_start")
+        emit(type="message_end", message=dict(role="assistant", content=[dict(type="text", text="Finished after wake")]))
+        emit(type="agent_end", yielded=True)
+        state["isSettled"] = True
+        emit(type="session_settled")
+''')
+        os.chmod(exe, 0o700)
+        return cwd
+
+    def omp_events(self):
+        with open(self.omp_log) as f:
+            return [json.loads(line) for line in f]
+
+    def omp_control(self, *args):
+        code, out, err = self.run_cli(*args, "--agent", "omp")
+        self.assertEqual(code, 0, out + err)
+        return json.loads(out)
+
+    def test_omp_queue_resumes_idle_prefix_and_waits_for_settlement(self):
+        cwd = self.saved_omp()
+        try:
+            queued = self.omp_control("queue", OMP_ID[:8], "continue here")
+            self.assertEqual((queued["threadId"], queued["cwd"], queued["queued"]), (OMP_ID, cwd, True))
+            self.assertEqual((queued["model"], queued["effort"]), ("saved/omp-model", "high"))
+            self.assertEqual(queued["next"], "thread wait " + OMP_ID)
+            self.assertEqual([e for e in self.omp_events() if e[0] == "prompt"],
+                             [["prompt", "continue here", OMP_ID, cwd, dict(provider="saved", id="omp-model"), "high"]])
+            # The first yield has an outstanding wake. The detached worker must still accept steering.
+            pending = self.omp_control("wait", OMP_ID, "--seconds", "0.02")
+            self.assertFalse(pending["finished"])
+            self.assertTrue(self.omp_control("steer", OMP_ID, "finish")["steered"])
+            done = self.omp_control("wait", OMP_ID, "--seconds", "2")
+            self.assertTrue(done["finished"])
+            self.assertEqual((done["turnId"], done["turnStatus"], done["text"]),
+                             (queued["turnId"], "completed", "Finished after wake"))
+        finally:
+            archived = self.run_cli("archive", OMP_ID, "--agent", "omp")
+        self.assertEqual(archived[0], 0, archived)
+        self.assertTrue(json.loads(archived[1])["archived"])
+        self.assertEqual(self.omp_control("status", OMP_ID)["threadStatus"], "disconnected")
+        self.assertIn("Build script tidied.", json.dumps(self.read_session(OMP_ID)))
+
+    def test_omp_queue_restores_archived_launch_restrictions(self):
+        cwd = self.saved_omp("managed")
+        try:
+            self.omp_control("start", "original", "--cwd", cwd, "--profile", "work", "--tools", "read",
+                             "--approval-mode", "always-ask", "--compact-at", "150k", "--tier", "default",
+                             "-c", "providers.cacheWarming=off")
+            self.omp_control("archive", OMP_ID)
+            self.omp_control("queue", OMP_ID, "continue")
+            launch = self.omp_control("status", OMP_ID)["launch"]
+            self.assertEqual((launch["requestedCompactAt"], launch["requestedTier"]), (150000, "default"))
+            self.assertEqual([e for e in self.omp_events() if e[0] == "options"],
+                             [["options", "work", "read", "always-ask", "off"]] * 2)
+        finally:
+            self.run_cli("archive", OMP_ID, "--agent", "omp")
+
+    def test_omp_queue_refuses_to_drop_or_persist_sensitive_launch_options(self):
+        secret = "private-launch-value"
+        for flag, value in (("--env", "TOKEN=" + secret), ("-c", "custom.key=" + secret),
+                            ("--append-system-prompt", secret)):
+            with self.subTest(flag=flag):
+                os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "state", flag)
+                cwd = self.saved_omp("started")
+                try:
+                    self.omp_control("start", "original", "--cwd", cwd, flag, value)
+                    self.omp_control("archive", OMP_ID)
+                    code, out, err = self.run_cli("queue", OMP_ID, "do not send")
+                    self.assertNotEqual(code, 0, out + err)
+                    self.assertTrue(json.loads(out)["error"])
+                    self.assertNotIn(secret, out + err)
+                    self.assertEqual([e[:2] for e in self.omp_events()], [["prompt", "original"]])
+                    for root, _, names in os.walk(os.environ["XDG_STATE_HOME"]):
+                        for name in names:
+                            with open(os.path.join(root, name), "rb") as f:
+                                self.assertNotIn(secret.encode(), f.read())
+                finally:
+                    self.run_cli("archive", OMP_ID, "--agent", "omp")
+
+    def test_omp_queue_rejects_unsafe_resume_without_submitting(self):
+        before_open = ("held", "unknown", "malformed", "wrong-header", "missing-cwd")
+        for case in (*before_open, "cancelled", "fork", "redirect", "busy"):
+            with self.subTest(case=case):
+                self.saved_omp(case)
+                code, out, err = self.run_cli("queue", OMP_ID, "do not send")
+                if code == 0:
+                    self.run_cli("archive", OMP_ID, "--agent", "omp")
+                self.assertNotEqual(code, 0, out + err)
+                self.assertTrue(json.loads(out)["error"])
+                events = self.omp_events()
+                self.assertEqual([e for e in events if e[0] != "open"], [])
+                self.assertEqual(bool(events), case not in before_open, events)
+
+    def test_omp_queue_detects_move_on_first_write_without_resubmitting(self):
+        self.saved_omp("moved-on-write")
+        try:
+            code, out, err = self.run_cli("queue", OMP_ID, "only once")
+            self.assertNotEqual(code, 0, out + err)
+            self.assertRegex(json.loads(out)["error"], r"unknown|unconfirmed|may have|retry")
+            self.assertEqual([e[:3] for e in self.omp_events() if e[0] != "open"], [["prompt", "only once", OMP_ID]])
+        finally:
+            self.run_cli("archive", OMP_ID, "--agent", "omp")
+
+    def test_concurrent_omp_queue_cannot_launch_a_second_owner(self):
+        with socket.socket() as gate, ThreadPoolExecutor(1) as pool:
+            gate.bind(("127.0.0.1", 0))
+            gate.settimeout(5)
+            gate.listen()
+            cwd = self.saved_omp(gate=gate.getsockname()[1])
+            first = pool.submit(self.omp_control, "queue", OMP_ID[:8], "first", "--model", "chosen/new", "--effort", "low")
+            try:
+                # Race the full ID against the prefix before there is a worker socket to discover.
+                with gate.accept()[0]:
+                    code, out, err = self.run_cli("queue", OMP_ID, "second", "--max-wait-previous", "0")
+                queued = first.result()
+                self.assertNotEqual(code, 0, out + err)
+                self.assertIn("nothing was queued", json.loads(out)["error"])
+                self.assertEqual((queued["model"], queued["effort"]), ("chosen/new", "low"))
+                events = self.omp_events()
+                self.assertEqual(sum(e[0] == "open" for e in events), 1)
+                self.assertEqual([e for e in events if e[0] != "open"],
+                                 [["prompt", "first", OMP_ID, cwd, dict(provider="chosen", id="new"), "low"]])
+            finally:
+                self.run_cli("archive", OMP_ID, "--agent", "omp")
+
     def test_omp_profile_and_launcher_disconnect(self):
         path = os.path.join(self.tmp, "profile", "sessions", "-work-omp", f"session_{OMP_ID}.jsonl")
         write_jsonl(path, omp_rows())
