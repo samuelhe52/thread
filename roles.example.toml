@@ -1,0 +1,50 @@
+# Copy to ~/.config/thread/roles.toml (or $XDG_CONFIG_HOME/thread/roles.toml).
+# All settings: docs/guide.md#role-settings
+# Check model IDs and effort levels with `thread models --agent codex`.
+# tier = "default" uses standard speed; "priority" requests Fast mode.
+# Command-line flags override role settings.
+
+# `thread start` uses this role unless you choose another role or agent.
+# `thread review` uses the review role. `thread queue` needs an explicit --role to use a preset.
+default_role = "worker"
+
+[roles.worker]
+agent = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+tier = "default"
+
+[roles.strong-worker]
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+tier = "default"
+
+[roles.review]
+description = "Review code changes"
+agent = "codex"
+model = "gpt-6.2-sol"
+effort = "high"
+tier = "default"
+
+[roles.codex-debate]
+description = "Challenge assumptions and critique proposals"
+agent = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+tier = "default"
+sandbox = "read-only"
+
+[roles.claude-debate]
+description = "Challenge assumptions and critique proposals"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+tier = "default"
+
+[roles.runner]
+description = "Run quick checks and scripts"
+agent = "codex"
+model = "gpt-6.1-terra"
+effort = "high"
+tier = "priority"

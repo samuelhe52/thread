@@ -53,7 +53,14 @@ Add `--dry-run` to `start` to see the resolved settings without launching anythi
 
 ## Launch presets
 
-Save common settings as roles in `~/.config/thread/roles.toml`:
+Roles are named presets in `~/.config/thread/roles.toml`. Start from [roles.example.toml](../roles.example.toml), which has Codex and Claude roles for implementation, review, debate and quick checks:
+
+```sh
+mkdir -p ~/.config/thread
+cp roles.example.toml ~/.config/thread/roles.toml
+```
+
+Edit the models to ones you have access to. Roles for different agents can share the file:
 
 ```toml
 default_role = "worker"
@@ -73,9 +80,43 @@ sandbox = "read-only"
 
 `start` uses the default role, or the one you name with `--role`. `review` uses the `review` role if it matches the chosen agent. Flags override role values, and `thread roles` lists what's configured.
 
-`compact_at` sets when the agent compacts its context. It isn't a hard limit. Claude accepts 100k to 1M.
-
 Don't put secrets in roles or command lines, because agents may save them.
+
+### Role settings
+
+`default_role` is the only top-level setting. Each `[roles.NAME]` table must set `agent`; everything else is optional. Keys match the `start` and `review` flags, with underscores instead of hyphens.
+
+| Key | Agents | Value |
+|---|---|---|
+| `agent` | | `claude`, `codex` or `omp` |
+| `description` | All | Text shown by `thread roles` |
+| `model` | All | Model ID from `thread models --agent AGENT` |
+| `effort` | All | Reasoning effort; `thread models` lists the levels |
+| `tier` | All | `default`, or `priority` for Fast mode |
+| `compact_at` | All | Context size that triggers compaction, such as `150000` or `"150k"`. Not a hard limit. Claude accepts 100k to 1M |
+| `append_system_prompt` | All | Extra system instructions |
+| `add_dir` | All | List of extra directories. Relative paths start from the working directory, and `~` isn't expanded. Codex rejects it with a `read-only` sandbox |
+| `config` | All | Table of the agent's own settings, as you'd write them in its config file |
+| `env` | All | Table of environment variables; values must be strings. Codex applies them only to the commands it runs |
+| `profile` | Codex, OMP | Configuration profile name. For Codex, `NAME` loads `~/.codex/NAME.config.toml` |
+| `tools` | Claude, OMP | List of tools to make available. For OMP, `["none"]` turns them all off |
+| `permission_mode` | Claude | `bypassPermissions` (default), `acceptEdits`, `auto`, `manual`, `dontAsk` or `plan` |
+| `allowed_tools`, `disallowed_tools` | Claude | Lists of tool permission rules |
+| `definition` | Claude | Name of a Claude agent definition |
+| `level` | Claude | Depth for `review`: `low`, `medium`, `high`, `xhigh` or `max`. `start` rejects a role that sets it |
+| `sandbox` | Codex | `danger-full-access` (default), `workspace-write` or `read-only` |
+| `ask_for_approval` | Codex | `never` (default), `on-request` or `untrusted` |
+| `approvals_reviewer` | Codex | `auto_review` (default) or `user` |
+| `summary` | Codex | Reasoning summary: `auto`, `concise`, `detailed` or `none` |
+| `approval_mode` | OMP | `yolo`, `write`, `always-ask` or `always-ask-cached` |
+
+Other options, such as `--cwd`, `--name` and `--wait`, can't be saved in a role.
+
+`--config` and `--env` flags are merged with the role's tables. Any other flag replaces the role's value, including lists.
+
+`queue` uses a role only if you pass `--role`, and applies only the settings it has flags for (see `thread queue --help`). Claude can't change settings on `queue`, and OMP can change only `model` and `effort`.
+
+To check a role, run `thread start --role NAME --dry-run`, or `thread review` with the same flags. This catches unknown and unsupported keys, but the agent's own values, such as model IDs, aren't checked until launch.
 
 ## Token usage
 
