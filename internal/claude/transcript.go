@@ -109,7 +109,7 @@ func (tr *transcript) activeID() string {
 }
 
 func (tr *transcript) settle(state string) {
-	if t := tr.current(); t != nil && t.status == "inProgress" && state != "active" && state != "blocked" {
+	if t := tr.current(); t != nil && t.status == "inProgress" && !working(state) && state != "blocked" {
 		t.status = "interrupted"
 	}
 }

@@ -83,6 +83,66 @@ func TestLaunchSettingsPreserveParentObjectsAndStringEnvironment(t *testing.T) {
 	}
 }
 
+func TestStartRetainsHandoffOnWaitError(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	bin := filepath.Join(root, "claude")
+	t.Setenv("C3TL_CLAUDE", bin)
+	fixture(t, bin, `#!/bin/sh
+if [ "$1" = --bg ]; then
+    echo 'backgrounded · abcd'
+elif [ ! -f "$CLAUDE_CONFIG_DIR/listed" ]; then
+    touch "$CLAUDE_CONFIG_DIR/listed"
+    echo '[{"sessionId":"session","id":"abcd","pid":100,"status":"busy"}]'
+else
+    echo 'lookup failed' >&2
+    exit 1
+fi
+`)
+	if err := os.Chmod(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fixture(t, filepath.Join(root, "projects", "test", "session.jsonl"), `{"type":"user","promptId":"p1","message":{"content":"hello"}}
+`)
+	out, err := Run(t.Context(), control.Request{Command: "start", Cwd: root, Message: "hello", Wait: time.Second})
+	if err == nil || !strings.Contains(err.Error(), "lookup failed") || out["threadId"] != "session" || out["turnId"] != "p1" {
+		t.Fatalf("lost launched session: %v, %v", out, err)
+	}
+}
+
+func TestReviewCancelledDuringPollKeepsIDs(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	t.Setenv("C3TL_POLL", "30")
+	bin := filepath.Join(root, "claude")
+	t.Setenv("C3TL_CLAUDE", bin)
+	fixture(t, bin, `#!/bin/sh
+echo '[{"sessionId":"session","pid":42,"status":"busy"}]'
+`)
+	if err := os.Chmod(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	out, err := waitReview(ctx, control.Request{}, session{ID: "session"}, &transcript{id: "session"}, time.Now(), time.Now().Add(time.Minute), control.Result{"threadId": "session", "turnId": "p1"})
+	if err != context.DeadlineExceeded || out["threadStatus"] != "active" || out["threadId"] != "session" || out["turnId"] != "p1" {
+		t.Fatalf("lost review handoff: %v, %v", out, err)
+	}
+}
+
+func TestWaitingOnTasksKeepsOpenTurn(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	tr := &transcript{turns: []turn{{id: "p1", status: "inProgress", items: []control.Result{{"type": "agentMessage", "text": "working"}}}}}
+	s := session{PID: 42, Status: "idle"}
+	s.job.InFlight = control.Result{"tasks": float64(1)}
+	tr.settle(s.activity())
+	snapshot := status(control.Request{}, s, tr)
+	last, err := result(tr)
+	if err != nil || snapshot["activeTurnId"] != "p1" || last["turnStatus"] != "inProgress" {
+		t.Fatalf("false interruption: %v, %v, %v", snapshot, last, err)
+	}
+}
+
 func TestWaitStatesAndDeadlines(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("C3TL_GRACE", "10")

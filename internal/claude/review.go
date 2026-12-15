@@ -96,14 +96,14 @@ func waitReview(ctx context.Context, r control.Request, s session, tr *transcrip
 	graceUntil := time.Now().Add(grace())
 	for {
 		if err := tr.read(); err != nil {
-			return nil, err
+			return out, err
 		}
 		review, err := reviewOutput(tr.path, began, false)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 		if err := refresh(ctx, &s, deadline); err != nil {
-			return nil, err
+			return out, err
 		}
 		state := s.activity()
 		out["finished"], out["threadStatus"] = false, state
@@ -115,7 +115,7 @@ func waitReview(ctx context.Context, r control.Request, s session, tr *transcrip
 			// Don't let the parent begin acting on the review notification.
 			if s.PID != 0 {
 				if err := s.stop(ctx); err != nil {
-					return nil, err
+					return out, err
 				}
 				out["threadStatus"] = "notLoaded"
 			}
@@ -131,7 +131,7 @@ func waitReview(ctx context.Context, r control.Request, s session, tr *transcrip
 			return out, nil
 		}
 		if err := sleepUntil(ctx, poll(), deadline); err != nil {
-			return nil, err
+			return out, err
 		}
 	}
 }

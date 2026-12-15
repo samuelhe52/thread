@@ -194,12 +194,12 @@ func start(ctx context.Context, r control.Request) (control.Result, error) {
 		deadline = time.Now().Add(r.Wait)
 	}
 	id, err := newTurn(ctx, tr, nil, deadline)
-	if err != nil {
-		return nil, err
-	}
 	out := control.Result{"threadId": s.ID, "shortId": s.Short, "name": nullable(cmp.Or(s.Name, r.Name)), "cwd": cmp.Or(s.Cwd, r.Cwd),
 		"turnId": nullable(id), "model": nullable(cmp.Or(r.Model, s.Model, tr.model)), "effort": nullable(cmp.Or(r.Effort, s.Effort)),
 		"permissionMode": r.PermissionMode, "attach": "claude attach " + s.ref(), "resume": "claude --resume " + s.ID}
+	if err != nil {
+		return out, err
+	}
 	if r.Command == "review" {
 		out["target"] = target
 		return waitReview(ctx, r, s, tr, began, deadline, out)
@@ -210,7 +210,7 @@ func start(ctx context.Context, r control.Request) (control.Result, error) {
 	}
 	result, err := waitFor(ctx, r, s, tr, deadline, 0)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	maps.Copy(out, result)
 	if out["model"] == nil {
