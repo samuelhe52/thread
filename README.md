@@ -1,8 +1,8 @@
 # thread
 
-`thread` reads a Claude Code, Codex, OMP or Antigravity CLI session when all you have is its id. It finds the transcript and returns a compact view of it that fits in an agent's context. Most of the time one call is enough to see what the thread asked for, what it did, and where it stopped.
+`thread` reads local Claude Code, Codex, OMP and Antigravity CLI sessions by ID. It also launches and controls Claude, Codex and OMP workers, runs native code reviews, and reports recorded token use. Antigravity is read-only.
 
-It is one Python file with no dependencies beyond Python 3.11+. It reads `.jsonl.zst` Codex rollouts with Python 3.14's `compression.zstd`, or with the `zstd` binary on older Pythons. It only reads; it never writes to any session store.
+History commands work without a running controller. The Go executable reads compressed transcripts and SQLite indexes directly; it doesn't require Python, `zstd`, `c3tl` or `codexctl`.
 
 ## Why
 
@@ -16,7 +16,9 @@ cd thread
 ./install.sh
 ```
 
-The installer symlinks `thread` into `~/.local/bin`. Set `THREAD_BIN_DIR` to change that location.
+Build on macOS or Linux with Go 1.26 or newer. The installer puts a standalone executable in `~/.local/bin`. Set `THREAD_BIN_DIR` to change that location. Run `./install.sh` again after updating the source. For development, `go run . --help` runs the checkout without installing it.
+
+Install and authenticate each harness you want to control. Claude requires background sessions, Codex requires its shared app-server daemon, and OMP requires RPC with native session settlement.
 
 ### Agent skill
 
@@ -48,6 +50,72 @@ thread find 'reward hacking' --since 7d   # which thread talked about this?
 
 `REF` can be a full id, a unique prefix of 6 or more hex characters, a `codex://threads/<id>` link, a transcript path, a thread title, or a pasted message that contains a full id. Add `--agent claude|codex|omp|agy` to search one store, and `--json` for machine-readable output.
 
+### Launch and control
+
+```sh
+thread start --agent omp --compact-at 150k --cwd . 'Investigate the failing build'
+thread start --role worker --dry-run
+thread status ID
+thread wait ID1 ID2 --any       # first settlement or blocker
+thread wait ID1 ID2 --all       # default; stop early on a blocker
+thread wait ID --seconds 120
+thread result ID
+thread watch ID --seconds 15
+thread steer ID 'Focus on the failing check'
+thread queue ID 'Now run the regression tests'
+thread stop ID
+thread archive ID
+thread review --agent codex --base main
+thread models --agent claude
+thread roles
+```
+
+Control commands return JSON. Save `threadId` from `start`. The CLI resolves later commands by ID, unique prefix or exact runtime name. Check `turnStatus`, errors and `finished`; a reply alone doesn't prove completion. A multi-wait reports results in input order. `pending` means the observation ended before that result was collected. Omit already-handled IDs from your next `--any`. Waits without `--seconds` have no deadline. Cancelling a wait doesn't cancel a worker.
+
+`start`, `queue` and `steer` accept `-` for a message on stdin. `start --wait SECONDS` waits for the initial result. `queue` waits for previous work before submitting; `steer` redirects active work. Use `thread COMMAND --help` for options.
+
+**Permissions:** by default, Claude launches with `bypassPermissions` and Codex with `danger-full-access` and approvals `never`. Choose restrictions explicitly for untrusted work. `stop --kill-processes` and `archive` can terminate processes. Remote jobs may survive.
+
+| Harness | Differences |
+|---|---|
+| [Claude Code](skills/thread/references/claude.md) | `steer` interrupts then resumes. Launch flags are fixed. A timed-out review continues. |
+| [Codex](skills/thread/references/codex.md) | `steer` adds input in-turn. Review requires a connected client. Saved permissions and overrides use `$XDG_STATE_HOME/codexctl/threads.json` (default `~/.local/state/codexctl/threads.json`). |
+| [OMP](skills/thread/references/omp.md) | `start` creates a private RPC worker. `wait` follows native settlement across background work. `archive` closes the worker, retaining history. Only managed workers accept control. |
+
+### Roles and launch settings
+
+Define roles in `~/.config/thread/roles.toml` or `$XDG_CONFIG_HOME/thread/roles.toml`. Existing Codex presets can be copied here with `agent = "codex"` added to each role.
+
+```toml
+default_role = "worker"
+
+[roles.worker]
+agent = "omp"
+effort = "high"
+tier = "default"
+compact_at = 150000
+
+[roles.worker.config]
+"providers.cacheWarming" = "off"
+
+[roles.review]
+agent = "codex"
+sandbox = "read-only"
+```
+
+Explicit flags override role values. `--compact-at` requests automatic compaction, not a hard token ceiling. Claude accepts 100k to 1M. Use `--dry-run` to inspect resolved launch options before sending work. Use repeated `-c KEY=VALUE` for native overrides (JSON values or strings). `--env` applies to Codex shell commands, Claude settings or the OMP process. Don't put secrets in presets or command lines: native settings and session state can persist them.
+
+### Usage
+
+```sh
+thread usage ID
+thread usage ID1 ID2 --by session --json
+thread usage --since 12h --by agent
+thread usage --agent omp --since 7d --by model
+```
+
+Counts come from the selected transcripts, not billing data. With no IDs, `usage` scans indexed sessions, including separately indexed subagents. A parent ID doesn't expand to its children. Input includes cached tokens and cache writes; output includes reasoning where reported. Missing counters are unknown. JSON includes coverage counts and available timestamped quota readings.
+
 ### What `read` shows
 
 - **Header:** title, cwd, branch, model, start and last activity, status (running, idle, waiting on a person, interrupted), turn and tool-call counts, compactions, changed files, related threads (spawned subagents, continuations, ids mentioned in messages), images and attachments, PR links, and the transcript path.
@@ -58,7 +126,7 @@ When the view is over budget, `read` shortens older material first. Tool calls a
 
 ### Live sessions
 
-`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), and the OMP mesh (`OMP_DAEMON_DIR`). It doesn't start daemons. Standalone Codex sessions and OMP instances outside the mesh aren't visible.
+`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), the OMP mesh (`OMP_DAEMON_DIR`) and managed OMP workers. It doesn't start daemons. Standalone Codex sessions and unmanaged OMP instances outside the mesh aren't visible.
 
 For Antigravity, `thread live --agent agy` checks which conversations `agy conversations list` reports as open, then uses the saved summary to distinguish running from idle. That summary can lag. `open` means the session is present but its activity is unknown. Neither AGY nor OMP reports a separate waiting-for-input state here.
 
@@ -76,6 +144,7 @@ Use `--agent` to query just one runtime, `--cwd` to select a directory tree, or 
 ## Tests
 
 ```sh
+go test ./...
 python3 -m unittest discover -s tests
 ```
 

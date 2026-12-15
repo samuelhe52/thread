@@ -1,4 +1,4 @@
 interface:
   display_name: "thread"
-  short_description: "Read Claude Code, Codex and OMP sessions by id"
-  default_prompt: "Use $thread to read the session id in my message and tell me where that thread stopped."
+  short_description: "Read, launch and supervise local coding agent sessions"
+  default_prompt: "Use $thread to find, read or manage the agent sessions in my request."
