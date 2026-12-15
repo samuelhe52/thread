@@ -164,6 +164,7 @@ func historyCmd(ctx context.Context, cmd string, args []string) error {
 		f.IntVar(&o.ItemChars, "item-chars", 3000, "per-diff clip")
 	case "grep":
 		f.BoolVarP(&o.IgnoreCase, "ignore-case", "i", false, "case-insensitive")
+		f.BoolVarP(&o.FixedStrings, "fixed-strings", "F", false, "match a literal instead of a Go regular expression")
 		f.IntVarP(&o.Context, "context", "C", 160, "context characters each side")
 		f.IntVar(&o.Max, "max", 40, "maximum matching items")
 		f.IntVar(&o.PerItem, "per-item", 3, "maximum snippets per item")

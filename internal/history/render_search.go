@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"iter"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 )
@@ -134,9 +135,22 @@ func renderGrep(th *Thread, opts Options) (string, error) {
 	if opts.IgnoreCase {
 		flags = "(?mi)"
 	}
-	rx, err := regexp.Compile(flags + opts.Pattern)
+	pattern := opts.Pattern
+	if opts.FixedStrings {
+		pattern = regexp.QuoteMeta(pattern)
+	}
+	rx, err := regexp.Compile(flags + pattern)
 	if err != nil {
-		rx = regexp.MustCompile(flags + regexp.QuoteMeta(opts.Pattern))
+		// A fragment like "items[" is also invalid in the old Python CLI,
+		// which treated it literally. Do not silently reinterpret unsupported
+		// expressions (lookaround, backreferences, large repetitions).
+		switch err.(*syntax.Error).Code {
+		case syntax.ErrMissingBracket, syntax.ErrMissingParen, syntax.ErrUnexpectedParen, syntax.ErrTrailingBackslash, syntax.ErrMissingRepeatArgument:
+			rx, err = regexp.Compile(flags + regexp.QuoteMeta(pattern))
+		}
+		if err != nil {
+			return "", fmt.Errorf("unsupported regular expression: %w; use -F for a literal search", err)
+		}
 	}
 	var total, items int
 	hits := []grepHit{}

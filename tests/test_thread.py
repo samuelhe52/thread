@@ -818,6 +818,13 @@ class ListFindTests(Base):
         code, out, _ = self.run_cli("list", "--json")
         self.assertEqual({r["agent"] for r in json.loads(out)}, {"claude", "codex", "omp"})
 
+    def test_find_json_escape_variants(self):
+        text = 'first\n<second> & "tail"'
+        self.claude([dict(type="user", uuid="prompt", message=dict(role="user", content=text))])
+        code, out, err = self.run_cli("find", text, "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([r["id"] for r in json.loads(out)], [CLAUDE_ID])
+
     def test_find(self):
         self.claude()
         self.codex()

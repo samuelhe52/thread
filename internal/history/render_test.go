@@ -67,6 +67,15 @@ func TestSearchDistinguishesFieldsFromOccurrences(t *testing.T) {
 	}
 }
 
+func TestGrepUnsupportedExpressions(t *testing.T) {
+	th := &Thread{Turns: []*Turn{{Index: 1, Items: []*Item{{Kind: "user", Text: "pytest.ini hello hello"}}}}}
+	for _, p := range []string{`pytest(?=\.)`, `(\w+) \1`, `(?<=pytest)\.`, `(?P<word>\w+) (?P=word)`} {
+		if _, err := Render("grep", th, Options{Pattern: p, JSON: true}); err == nil || !strings.Contains(err.Error(), "regular expression") {
+			t.Errorf("unsupported pattern %q silently accepted: %v", p, err)
+		}
+	}
+}
+
 func TestReadBudgetPreservesMultibyteEnds(t *testing.T) {
 	th := &Thread{Entry: &Entry{}, Turns: []*Turn{{Index: 1, Items: []*Item{
 		{Kind: "user", Text: "第一步"},

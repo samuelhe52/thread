@@ -40,6 +40,7 @@ thread read 019ae7c2 --turns 5 --outputs  # one turn with tool output and diffs
 thread read 019ae7c2 --since 2026-12-06T10:02:11Z   # only what happened after a previous read
 thread meta 019ae7c2                      # header plus one line per turn
 thread grep 019ae7c2 'pytest|FAILED'      # search messages, tool calls, outputs and diffs
+thread grep 019ae7c2 -F 'items[0]'        # literal text; regex mode uses Go syntax (no lookaround or backreferences)
 thread changes 019ae7c2 --diff            # files changed through file tools, with diffs
 thread live                               # open sessions, including idle ones
 thread live --running --here              # working in this directory or below

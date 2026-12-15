@@ -48,11 +48,25 @@ func candidate(path string, needles [][]byte, buf []byte) bool {
 }
 func Find(text string, o Options) error {
 	needle := strings.ToLower(text)
-	encoded, _ := json.Marshal(needle)
-	needles := [][]byte{[]byte(needle), encoded[1 : len(encoded)-1]}
+	var needles [][]byte
 	// Non-ASCII text can appear literally or as JSON surrogate pairs.
-	if strings.IndexFunc(text, func(r rune) bool { return r > 127 }) >= 0 {
-		needles = nil
+	if strings.IndexFunc(text, func(r rune) bool { return r > 127 }) < 0 {
+		raw := []byte(needle)
+		needles = append(needles, raw)
+		encoded, _ := json.Marshal(needle)
+		if escaped := encoded[1 : len(encoded)-1]; !bytes.Equal(raw, escaped) {
+			needles = append(needles, escaped)
+			if strings.ContainsAny(needle, "<>&") {
+				var b bytes.Buffer
+				enc := json.NewEncoder(&b)
+				enc.SetEscapeHTML(false)
+				_ = enc.Encode(needle)
+				// Strip the quotes and trailing newline added by Encode.
+				if plain := b.Bytes()[1 : b.Len()-2]; !bytes.Equal(raw, plain) {
+					needles = append(needles, plain)
+				}
+			}
+		}
 	}
 	entries := make([]*Entry, 0)
 	for _, e := range Index() {

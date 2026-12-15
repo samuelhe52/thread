@@ -47,6 +47,7 @@ type Change struct {
 	Op   string `json:"op"`
 }
 type Options struct {
+	FixedStrings                                                                    bool
 	Agent, Cwd, Scope, Pattern, Turns, Roles                                        string
 	Since                                                                           time.Time
 	JSON, Here, Running, Waiting, All, IncludeSelf, Outputs, Full, Diff, IgnoreCase bool
