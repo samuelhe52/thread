@@ -1,0 +1,298 @@
+package codex
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/samuelhe52/thread/internal/control"
+)
+
+// Run performs one command on the existing daemon. Launch and review create a
+// thread; all other thread operations take an already resolved full id.
+func Run(ctx context.Context, r control.Request) (control.Result, error) {
+	if err := validate(r); err != nil {
+		return nil, err
+	}
+	var saved settings
+	switch r.Command {
+	case "queue", "status", "wait", "watch":
+		var err error
+		saved, err = loadThread(r.ID)
+		if err != nil {
+			return nil, err
+		}
+	case "start", "review", "steer", "stop", "archive", "result", "models":
+	default:
+		return nil, fmt.Errorf("unknown Codex command %q", r.Command)
+	}
+	c, err := connect(ctx, time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	defer c.close()
+	switch r.Command {
+	case "start", "review":
+		return c.launch(r)
+	case "queue":
+		return c.queue(r, saved)
+	case "steer":
+		return c.steer(r)
+	case "status":
+		return c.status(r, saved)
+	case "result":
+		return c.result(r.ID)
+	case "watch":
+		c.collect = true
+		return c.watch(r, saved)
+	case "wait":
+		c.collect = true
+		return c.wait(r, saved)
+	case "stop":
+		return c.stop(r)
+	case "archive":
+		if err := c.call("thread/archive", object{"threadId": r.ID}, nil); err != nil {
+			return nil, err
+		}
+		return object{"threadId": r.ID, "archived": true}, nil
+	default:
+		return c.models()
+	}
+}
+
+func reviewTarget(r control.Request) object {
+	switch {
+	case r.Base != "":
+		return object{"type": "baseBranch", "branch": r.Base}
+	case r.Commit != "":
+		return object{"type": "commit", "sha": r.Commit}
+	case r.Instructions != "":
+		return object{"type": "custom", "instructions": r.Instructions}
+	default:
+		return object{"type": "uncommittedChanges"}
+	}
+}
+
+func inference(params object, r control.Request) {
+	if r.Model != "" {
+		params["model"] = r.Model
+	}
+	if r.Tier != "" {
+		params["serviceTier"] = r.Tier
+	}
+}
+
+func textInput(text string) []object { return []object{{"type": "text", "text": text}} }
+
+func (c *client) startTurn(r control.Request, s settings, out object) (object, error) {
+	var method string
+	params := object{"threadId": r.ID}
+	if r.Command == "review" {
+		method = "review/start"
+		params["target"] = reviewTarget(r)
+		out["target"] = params["target"]
+	} else {
+		method = "turn/start"
+		params["input"] = textInput(r.Message)
+		inference(params, r)
+		if r.Effort != "" {
+			params["effort"] = r.Effort
+		}
+		if r.ReasoningSummary != "" {
+			params["summary"] = r.ReasoningSummary
+		}
+		for _, k := range []string{"approvalPolicy", "approvalsReviewer", "sandboxPolicy"} {
+			params[k] = s[k]
+		}
+	}
+	c.collect = r.Command == "review" || (r.Command == "start" && r.Wait > 0)
+	var reply struct{ Turn turn }
+	if err := c.call(method, params, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Turn.ID == "" {
+		return nil, fmt.Errorf("%s: missing turn id", method)
+	}
+	if r.Role != "" {
+		out["role"] = r.Role
+	}
+	out["turnId"] = reply.Turn.ID
+	if !c.collect {
+		return out, nil
+	}
+	return c.waitTurn(r, out, reply.Turn.ID, reply.Turn.Status != "" && reply.Turn.Status != "inProgress")
+}
+
+func (c *client) launch(r control.Request) (object, error) {
+	s, err := c.launchSettings(r)
+	if err != nil {
+		return nil, err
+	}
+	params := s.threadParams()
+	params["cwd"] = r.Cwd
+	inference(params, r)
+	var reply threadReply
+	if err := c.call("thread/start", params, &reply); err != nil {
+		return nil, err
+	}
+	r.ID = reply.Thread.ID
+	if r.ID == "" {
+		return nil, errors.New("thread/start: missing thread id")
+	}
+	if reply.Sandbox != nil {
+		if err := s.checkPolicy(reply.Sandbox); err != nil {
+			return nil, fmt.Errorf("thread/start: %w", err)
+		}
+		s["sandboxPolicy"] = reply.Sandbox
+	}
+	if err := saveThread(r.ID, s); err != nil {
+		return nil, err
+	}
+	if r.Name != "" {
+		if err := c.call("thread/name/set", object{"threadId": r.ID, "name": r.Name}, nil); err != nil {
+			return nil, err
+		}
+	}
+	out := object{"threadId": r.ID, "model": optional(first(reply.Model, r.Model)), "effort": optional(first(r.Effort, reply.ReasoningEffort)),
+		"serviceTier": optional(first(reply.ServiceTier, r.Tier)), "sandbox": reply.Sandbox, "approvalPolicy": reply.ApprovalPolicy,
+		"approvalsReviewer": optional(reply.ApprovalsReviewer), "cwd": first(reply.Cwd, r.Cwd)}
+	return c.startTurn(r, s, out)
+}
+
+func (c *client) queue(r control.Request, s settings) (object, error) {
+	update := r.Sandbox != "" || r.Approval != "" || r.Reviewer != "" || s["sandbox"] == nil || s["approvalPolicy"] == nil || s["approvalsReviewer"] == nil || s["sandboxPolicy"] == nil
+	s.pin(r)
+	if err := s.checkPolicy(obj(s["sandboxPolicy"])); err != nil {
+		return nil, err
+	}
+	th, err := c.readThread(r.ID)
+	if err != nil {
+		return nil, err
+	}
+	if th.Status["type"] == "notLoaded" {
+		if _, err := c.resume(r.ID, s); err != nil {
+			return nil, err
+		}
+	}
+	// turn/start can steer a busy thread. Preserve queue's semantics by waiting
+	// for an idle slot without changing a running turn's settings via resume.
+	deadline := time.Now().Add(r.Previous)
+	for {
+		active, err := c.activeTurn(r.ID)
+		if err != nil {
+			return nil, err
+		}
+		if active == "" {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, fmt.Errorf("a turn is still active after %s; nothing was queued. Use `steer`, `stop`, or retry", r.Previous)
+		}
+		select {
+		case <-c.ctx.Done():
+			return nil, c.ctx.Err()
+		case <-time.After(min(time.Second, remaining)):
+		}
+	}
+	if update {
+		if err := saveThread(r.ID, s.permissions()); err != nil {
+			return nil, err
+		}
+	}
+	out := object{"threadId": r.ID, "queued": true, "sandbox": s["sandbox"], "approvalPolicy": s["approvalPolicy"], "approvalsReviewer": s["approvalsReviewer"]}
+	if model := first(r.Model, th.Model); model != "" {
+		out["model"] = model
+	}
+	if effort := first(r.Effort, th.ReasoningEffort); effort != "" {
+		out["effort"] = effort
+	}
+	if r.Tier != "" {
+		out["serviceTier"] = r.Tier
+	}
+	return c.startTurn(r, s, out)
+}
+
+func (c *client) steer(r control.Request) (object, error) {
+	active, err := c.activeTurn(r.ID)
+	if err != nil {
+		return nil, err
+	}
+	if active == "" {
+		return nil, errors.New("no active turn to steer; use `queue` to start a new turn")
+	}
+	params := object{"threadId": r.ID, "expectedTurnId": active, "input": textInput(r.Message)}
+	if err := c.call("turn/steer", params, nil); err != nil {
+		// Only a daemon rejection proves that nothing was sent. A transport
+		// error is ambiguous and must not invite a duplicate submission.
+		var rejection *rpcError
+		if errors.As(err, &rejection) {
+			if now, checkErr := c.activeTurn(r.ID); checkErr == nil && now != active {
+				return nil, fmt.Errorf("turn %s ended before the steer arrived and the daemon rejected it; nothing was sent. Use `queue` to start a new turn", active)
+			}
+		}
+		return nil, err
+	}
+	return object{"threadId": r.ID, "steered": true, "turnId": active}, nil
+}
+
+func (c *client) stop(r control.Request) (object, error) {
+	active, err := c.activeTurn(r.ID)
+	if err != nil {
+		return nil, err
+	}
+	if active != "" {
+		if err := c.call("turn/interrupt", object{"threadId": r.ID, "turnId": active}, nil); err != nil {
+			return nil, err
+		}
+	}
+	out := object{"threadId": r.ID, "interrupted": active != "", "turnId": optional(active)}
+	if r.KillProcesses {
+		for _, method := range []string{"thread/archive", "thread/unarchive"} {
+			if err := c.call(method, object{"threadId": r.ID}, nil); err != nil {
+				return nil, err
+			}
+		}
+		out["processesKilled"] = true
+	} else {
+		out["note"] = "commands the turn started may still be running; pass --kill-processes to end them"
+	}
+	return out, nil
+}
+
+func (c *client) models() (object, error) {
+	params := object{}
+	models := []object{}
+	for {
+		var page struct {
+			Data []struct {
+				ID, DefaultReasoningEffort string
+				IsDefault                  bool
+				SupportedReasoningEfforts  []struct{ ReasoningEffort string }
+				ServiceTiers               []struct{ ID, Description string }
+			}
+			NextCursor string
+		}
+		if err := c.call("model/list", params, &page); err != nil {
+			return nil, err
+		}
+		for _, m := range page.Data {
+			efforts := make([]string, 0, len(m.SupportedReasoningEfforts))
+			for _, e := range m.SupportedReasoningEfforts {
+				efforts = append(efforts, e.ReasoningEffort)
+			}
+			tiers := object{}
+			for _, tier := range m.ServiceTiers {
+				tiers[tier.ID] = tier.Description
+			}
+			models = append(models, object{"id": m.ID, "default": m.IsDefault, "efforts": efforts,
+				"defaultEffort": m.DefaultReasoningEffort, "serviceTiers": tiers})
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		params["cursor"] = page.NextCursor
+	}
+	return object{"models": models, "note": "serviceTier id `priority` is Fast mode; `default` is standard speed"}, nil
+}
