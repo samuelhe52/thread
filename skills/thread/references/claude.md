@@ -14,4 +14,4 @@ Pass `--level` only when asked. A timed-out review continues; collect it with `w
 
 `stop` keeps the session resumable; `--kill-processes` also ends its child processes. `release` removes a finished session from `claude agents` and ends its leftover processes. The conversation still opens with `claude --resume ID`.
 
-Release only sessions you started and no longer need. Claude may delete the session's worktree, and the user can no longer attach. To hand over a session, give the user its `claude attach` command instead. If Claude refuses because of unsaved work, report that. Don't force the removal.
+Be conservative with release: Claude may delete the session's worktree, and the user can no longer attach. If they might want to inspect either, leave the session and mention it in your final report. To hand over a session, give the user its `claude attach` command instead. If Claude refuses because of unsaved work, report that. Don't force the removal.

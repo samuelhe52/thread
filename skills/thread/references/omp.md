@@ -23,7 +23,9 @@ On timeout, collect the same worker's `review` with `wait`. Release it when fini
 
 `stop` interrupts work but keeps the worker. `release` shuts down an idle worker and keeps its history. It refuses while work is active or OMP still expects a wake-up, so `wait` or `stop` first. `stop --kill-processes` shuts the worker down even mid-turn.
 
-Release your own workers when finished. When the user wants to continue in a terminal, release the worker and give them the returned `resume` command. It includes the profile, which `omp --resume ID` alone would miss.
+Release your own workers readily: `queue` can normally bring one back. It can't if the session was launched with `--env`, `--append-system-prompt` or `-c` settings other than `providers.cacheWarming`, so keep those until you're sure no follow-up is needed.
+
+When the user wants to continue in a terminal, release the worker and give them the returned `resume` command. It includes the profile, which `omp --resume ID` alone would miss.
 
 ## Foreground terminals
 

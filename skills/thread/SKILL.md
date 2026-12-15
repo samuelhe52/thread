@@ -48,4 +48,6 @@ thread review --agent codex --cwd DIR --base main
 
 Wait on sessions, not their processes or logs; workers own their jobs. Run long waits in the background instead of polling. Before ending your turn, have a wait running on unfinished sessions you started unless the user asked you not to follow up. After `--any`, remove handled IDs before waiting again. `pending` means not collected; `finished` does not guarantee success. After a timeout, wait again rather than restarting.
 
+Release OMP and Claude workers you started with `thread release ID` once you've collected and checked their results and expect no follow-up. Don't release a session you didn't start unless the user asks.
+
 For `review`, omit the target for uncommitted changes, or pass one of `--base` or `--commit`. Use `--instructions` only when neither fits, and don't restate the reviewer's own instructions.
