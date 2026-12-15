@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Planned |
+| **Status** | Implemented ([action](001-action.md)) |
 | **Anchor date** | 2026-12-16 |
 | **Related** | [Unified control](../003-unified-control/000-plan.md) |
 

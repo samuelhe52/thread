@@ -22,15 +22,24 @@ Install and authenticate each harness you want to control. Claude requires backg
 
 ### Agent skill
 
-The bundled [thread skill](skills/thread/SKILL.md) tells agents to use `thread` whenever a session id is pasted, instead of searching the stores by hand. `install.sh` doesn't install it; link it into each agent that should use it. Run these commands from the repository root.
+The [thread skill](skills/thread/SKILL.md) teaches agents how to read and control sessions. Run `./install.sh --skills` to install the CLI and link the skill in one step. Plain `./install.sh` records this checkout as the skill source and leaves agent links alone.
 
 ```sh
-ln -s "$PWD/skills/thread" ~/.claude/skills/thread          # Claude Code
-ln -s "$PWD/skills/thread" ~/.agents/skills/thread          # Codex
-ln -s ~/.claude/skills/thread ~/.omp/agent/skills/thread    # OMP
+thread skills list                                # inspect targets and link destinations
+thread skills install                             # link into detected agent directories
+thread skills install --target claude --target omp
+thread skills install --scope project --target agents
+thread skills path                                # print the checkout's skills/thread path
+thread skills uninstall --target omp              # keep the OMP extension
 ```
 
-Restart the agent to discover the skill.
+Targets are `claude` (`~/.claude`), `codex` (`~/.codex`), `agents` (`~/.agents`), `omp` (`~/.omp/agent`) and `agy` (`~/.gemini/antigravity-cli`). Each link is named `skills/thread` under that directory. Install and uninstall default to existing agent directories. Repeat `--target` to select specific ones, including missing directories to create on install. Add `--json` for scripts.
+
+**Check `thread skills list` before replacing existing links.** Install repairs broken links and replaces links to other sources. Uninstall removes selected symlinks, including manual ones. Both commands refuse real files and directories. Restart affected agents to reload skills.
+
+Each link points directly to this checkout. Edits and pulls update the skill without rebuilding. If you move the checkout, rerun `./install.sh` there and repeat the relevant `thread skills install` commands. Set `THREAD_SKILLS_DIR` to an absolute `skills` directory to override the recorded source.
+
+Use `--scope project` for the Git root containing the current directory or `--path DIR`. Project targets use `.claude`, `.codex` and `.agents` (shared by `agents`, `omp` and `agy`). These links contain machine-specific paths. Check `git status` before committing.
 
 ## Usage
 
