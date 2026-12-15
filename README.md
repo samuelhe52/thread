@@ -2,7 +2,7 @@
 
 `thread` reads local Claude Code, Codex, OMP and Antigravity CLI sessions by ID. It also launches and controls Claude, Codex and OMP workers, runs native code reviews, and reports recorded token use. Antigravity is read-only.
 
-History commands work without a running controller. The Go executable reads compressed transcripts and SQLite indexes directly; it doesn't require Python, `zstd`, `c3tl` or `codexctl`.
+It is a single executable with no other dependencies. Reading and searching history works offline, without the harness running.
 
 ## Why
 
@@ -71,23 +71,23 @@ thread models --agent claude
 thread roles
 ```
 
-Control commands return JSON. Save `threadId` from `start`. The CLI resolves later commands by ID, unique prefix or exact runtime name. Check `turnStatus`, errors and `finished`; a reply alone doesn't prove completion. A multi-wait reports results in input order. `pending` means the observation ended before that result was collected. Omit already-handled IDs from your next `--any`. Waits without `--seconds` have no deadline. Cancelling a wait doesn't cancel a worker.
+Control commands return JSON. `finished` means the work settled, not that it succeeded. In a multi-session wait, `pending` means that result wasn't collected. Waits have no deadline unless you pass `--seconds`, and cancelling a wait doesn't cancel the worker.
 
-`start`, `queue` and `steer` accept `-` for a message on stdin. `start --wait SECONDS` waits for the initial result. `queue` waits for previous work before submitting; `steer` redirects active work. Use `thread COMMAND --help` for options.
+`start`, `queue` and `steer` accept `-` for a message on stdin. `queue` waits for previous work before submitting; `steer` redirects active work. Use `thread COMMAND --help` for options.
 
 **Permissions:** by default, Claude launches with `bypassPermissions` and Codex with `danger-full-access` and approvals `never`. Choose restrictions explicitly for untrusted work. `stop --kill-processes` and `archive` can terminate processes. Remote jobs may survive.
 
 | Harness | Differences |
 |---|---|
-| [Claude Code](skills/thread/references/claude.md) | `steer` interrupts then resumes. Launch flags are fixed. A timed-out review continues. |
-| [Codex](skills/thread/references/codex.md) | `steer` adds input in-turn. A timed-out review may still be running. Saved permissions and overrides use `$XDG_STATE_HOME/codexctl/threads.json` (default `~/.local/state/codexctl/threads.json`). |
-| [OMP](skills/thread/references/omp.md) | `start` creates a private RPC worker. `queue` can resume an inactive conversation. An optional extension lets you control a foreground terminal in place. |
+| [Claude Code](skills/thread/references/claude.md) | `steer` interrupts, then resumes. Launch settings are fixed. |
+| [Codex](skills/thread/references/codex.md) | `steer` adds input to the running turn. |
+| [OMP](skills/thread/references/omp.md) | `queue` can resume an inactive conversation. An optional extension controls a foreground terminal. No `review`. |
 
 ### OMP sessions
 
-`thread queue ID MESSAGE` continues a managed worker or a connected foreground session. For a saved, inactive main session it launches a managed worker in the recorded working directory. Use the session ID or a unique prefix. `wait` includes background work that can wake the agent. `archive` closes a managed worker without deleting its history.
+`thread queue ID MESSAGE` continues a managed worker or connected terminal, or resumes a saved, inactive main session as a managed worker in its recorded directory. `archive` closes a managed worker without deleting its history. Archive it before reopening the conversation with `omp --resume ID`.
 
-On resume, OMP restores the saved model. Sessions without a recorded `thread` launch use current OMP defaults for permissions. For managed launches, `thread` saves the profile, tool and approval restrictions and other reusable settings under `$XDG_STATE_HOME/thread/omp` (default `~/.local/state/thread/omp`). It refuses automatic resume for launches with `--env`, `--append-system-prompt` or `-c` settings other than `providers.cacheWarming` rather than save sensitive values or silently drop settings.
+A resumed session keeps its saved model and, if `thread` launched it, its profile and restrictions. Otherwise it uses current OMP permission defaults. Sessions launched with `--env`, `--append-system-prompt` or `-c` settings other than `providers.cacheWarming` can't be resumed automatically, because `thread` doesn't save those values.
 
 To let `thread` interact with an open OMP terminal, install the extension and restart OMP:
 
@@ -96,9 +96,9 @@ thread omp install                  # default profile
 thread omp install --profile work   # named profile
 ```
 
-The extension allows local processes running as your user to read live activity, submit prompts and interrupt work. It does not publish a sharing link. `status`, `watch`, `result`, `wait`, `queue`, `steer` and `stop` work alongside the terminal user. Answer questions and approvals, change settings and close the session in the terminal. `archive` and `stop --kill-processes` are refused. To disable the extension, remove the file at the printed path and restart OMP.
+The extension lets local processes running as your user read live activity, submit prompts and interrupt work. Questions, approvals, settings changes and closing the session stay in the terminal. To disable it, remove the file at the printed path and restart OMP.
 
-A mesh listing alone doesn't grant control. Externally launched background sessions are unsupported. You can't attach an OMP terminal to a managed worker; archive it before reopening the conversation with `omp --resume ID`.
+Other running OMP sessions are read-only.
 
 ### Roles and launch settings
 
@@ -121,7 +121,7 @@ agent = "codex"
 sandbox = "read-only"
 ```
 
-Explicit flags override role values. `--compact-at` requests automatic compaction, not a hard token ceiling. Claude accepts 100k to 1M. Use `--dry-run` to inspect resolved launch options before sending work. Use repeated `-c KEY=VALUE` for native overrides (JSON values or strings). `--env` applies to Codex shell commands, Claude settings or the OMP process. Don't put secrets in presets or command lines: native settings and session state can persist them.
+Explicit flags override role values. `--compact-at` requests automatic compaction, not a hard token ceiling. Claude accepts 100k to 1M. Use `--dry-run` to inspect the resolved options. Don't put secrets in presets or command lines: native settings and session state can persist them.
 
 ### Usage
 
@@ -132,32 +132,28 @@ thread usage --since 12h --by agent
 thread usage --agent omp --since 7d --by model
 ```
 
-Counts come from the selected transcripts, not billing data. With no IDs, `usage` scans indexed sessions, including separately indexed subagents. A parent ID doesn't expand to its children. Input includes cached tokens and cache writes; output includes reasoning where reported. Missing counters are unknown. JSON includes coverage counts and available timestamped quota readings.
+Counts come from the selected transcripts, not billing data. With no IDs, `usage` scans indexed sessions, including separately indexed subagents. A parent ID doesn't expand to its children. Input includes cached tokens and cache writes; output includes reasoning where reported. Missing counters are unknown, not zero.
 
 ### What `read` shows
 
-- **Header:** title, cwd, branch, model, start and last activity, status (running, idle, waiting on a person, interrupted), turn and tool-call counts, compactions, changed files, related threads (spawned subagents, continuations, ids mentioned in messages), images and attachments, PR links, and the transcript path.
-- **Turns:** every user message (queued and mid-turn messages are marked), assistant text, and one line per tool call. Failed calls are marked `✗` with their exit code.
-- **Footer:** what was trimmed and the commands that read it back, plus a `--since` command for picking up new activity later.
-
-When the view is over budget, `read` shortens older material first. Tool calls are summarized, then intermediate messages are shortened, and old turns are omitted only as a last resort, with a pointer to `--turns`. The newest two turns stay intact unless they alone exceed the budget. In that case the middle of the turn is skipped, and the prompt, the first and last steps, and the final reply are kept.
+`read` prints a session header, every turn's messages with one line per tool call, and a footer. Over budget, it shortens older material first; the footer lists commands to recover what was trimmed and to pick up new activity later.
 
 ### Live sessions
 
-`live` reads Claude's process registry, the shared Codex app server (`CODEXCTL_SOCK`), the OMP mesh (`OMP_DAEMON_DIR`), managed OMP workers and connected OMP terminals. It doesn't start daemons. Standalone Codex sessions and OMP instances outside all three discovery sources aren't visible.
+`live` doesn't start runtimes. Standalone Codex sessions aren't visible, and neither are OMP sessions outside its mesh unless `thread` manages them or the extension is installed. Unavailable runtimes are reported on stderr.
 
-For Antigravity, `thread live --agent agy` checks which conversations `agy conversations list` reports as open, then uses the saved summary to distinguish running from idle. That summary can lag. `open` means the session is present but its activity is unknown. `live --waiting` includes questions, approvals and plan reviews in connected OMP terminals. Mesh-only OMP sessions and AGY don't report a separate waiting-for-input state.
-
-Use `--agent` to query just one runtime, `--cwd` to select a directory tree, or `--all` to include subagents. `live` and `list --running` report unavailable runtimes on stderr and keep results from the others. Ordinary `list`, `read`, and `meta` still work offline: `running?` means a recent unfinished turn, not confirmed activity.
+`open` means the session is present but its activity is unknown. Antigravity status can lag. `--waiting` can't detect Antigravity sessions or OMP sessions known only through the mesh. In ordinary `list`, `read` and `meta` output, `running?` means a recent unfinished turn, not confirmed activity.
 
 ### Stores
 
-| Agent | Where | Notes |
+| Agent | Where | Override |
 |---|---|---|
-| Claude Code | `~/.claude/projects/*/<id>.jsonl` (`CLAUDE_CONFIG_DIR`) | Follows the live branch after rewinds; reads the live session registry for status. |
-| Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` (`CODEX_HOME`) | `.jsonl` and `.jsonl.zst`; joins paginated history segments; titles, branch and subagent edges come from `state_5.sqlite`, opened read-only. |
-| OMP | `~/.omp/agent/sessions` (`THREAD_OMP_DIR` takes precedence over `PI_CODING_AGENT_DIR`) | Follows the live branch; tool intents are shown. |
-| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs` | Reads full JSONL transcripts or chunks, falling back to compact logs. History works without the `agy` executable. Conversations without a local transcript are not searchable. |
+| Claude Code | `~/.claude/projects` | `CLAUDE_CONFIG_DIR` |
+| Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` | `CODEX_HOME` |
+| OMP | `~/.omp/agent/sessions` | `THREAD_OMP_DIR`, then `PI_CODING_AGENT_DIR` |
+| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/brain` | |
+
+Antigravity conversations without a local transcript aren't searchable.
 
 ## Tests
 
