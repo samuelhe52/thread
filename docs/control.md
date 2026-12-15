@@ -52,6 +52,7 @@ A worker is a background copy of `thread` that owns one OMP process and listens 
 - **You can't attach to a running worker.** To continue in a terminal, run `thread release ID`, then the `resume` command it returns. Release refuses while work is active, so `wait` or `stop` first.
 - **Workers can't ask you questions.** `thread` cancels any dialog OMP opens, so nothing is approved by accident. Choose an approval mode that suits unattended work.
 - **OMP wakes only for jobs it manages.** A process started with a shell `&` won't wake the agent when it finishes.
+- **`wait` doesn't follow named services.** A background command given a `name` is a long-lived service in OMP. It can still wake the agent, but OMP reports the session as settled while it runs, so `wait` returns early. Use an unnamed command to watch a job.
 
 ### Resuming a saved session
 

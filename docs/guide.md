@@ -53,7 +53,7 @@ Add `--dry-run` to `start` to see the resolved settings without launching anythi
 
 ## Launch presets
 
-Roles are named presets in `~/.config/thread/roles.toml`. Start from [roles.example.toml](../roles.example.toml), which has Codex and Claude roles for implementation, review, debate and quick checks:
+Roles are named presets in `~/.config/thread/roles.toml`. Start from [roles.example.toml](../roles.example.toml), which has Codex and Claude roles for implementation, review, debate and quick checks, and an OMP role for long-running jobs:
 
 ```sh
 mkdir -p ~/.config/thread

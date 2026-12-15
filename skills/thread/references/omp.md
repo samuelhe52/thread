@@ -11,6 +11,8 @@ Absence from `live` doesn't prove a session is inactive.
 
 OMP wakes on background-job output or completion, and `wait` follows those wake-ups. Let the worker monitor its own jobs.
 
+`wait` doesn't follow named services (background commands given a `name`). They can still wake the worker, but the session reports `finished` while they run. Have workers watch jobs with unnamed commands, and check the last message before releasing a worker that started a service.
+
 ## Review
 
 `thread review --agent omp` runs native `/review` in a fresh managed worker. The default covers staged and unstaged changes. Use a branch from OMP's picker for `--base`, a Git revision for `--commit`, or `--instructions` for the custom review editor. OMP includes the uncommitted diff with custom instructions when available. Leave the `task` tool available for OMP's reviewers.

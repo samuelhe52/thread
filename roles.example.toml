@@ -19,9 +19,9 @@ description = """
 Implement changes, then launch and monitor long-running jobs.
 Instruct the worker to:
 - Keep remote jobs independent of the monitoring process, and send job output to a log file.
-- Watch each job with an OMP-managed background command, not shell `&`. It should stay silent and exit when the job succeeds, fails or disappears, or when the check-in deadline passes, and say which.
-- End the turn while the watcher runs. Don't poll or block waiting for it.
-- On a deadline, read only recent logs and confirm the job is progressing and its results look sane. Then start a new watcher with a deadline that fits the job's current state: 5-10 minutes after a launch, restart or change, or before a result that decides what happens next; up to about an hour when steady.
+- Watch each job with a finite background bash command: no shell `&`, and no `name`, which makes it a long-lived service and lets the session be reported as finished while the job is still running. Set its timeout longer than the check-in deadline (OMP's maximum is 3600 seconds). It should stay silent and exit when the job succeeds, fails or disappears, or when the deadline passes, and say which.
+- End the turn while the watcher runs; its exit wakes you. Don't poll or call `wait`, and don't keep todos for work that depends on the job, because OMP's reminders would reopen the turn.
+- On a deadline, read only recent logs and confirm the job is progressing and its results look sane. Then start a new watcher with a deadline that fits the job's current state: 5-10 minutes after a launch, restart or change, or before a result that decides what happens next; up to 55 minutes when steady.
 - End each turn with a short status: job IDs, log paths, current state and the next check-in time.
 - When the job ends, verify the outputs and report the results.
 Also state what it may fix or restart by itself, and when to stop and report.
