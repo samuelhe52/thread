@@ -25,7 +25,11 @@ var (
 )
 
 func (e *Entry) add(seg, path string) {
-	mt := Mtime(path)
+	var mt time.Time
+	var size int64
+	if st, err := os.Stat(path); err == nil {
+		mt, size = st.ModTime(), st.Size()
+	}
 	if e.Files == nil {
 		e.Files = make(map[string]string)
 	}
@@ -35,6 +39,7 @@ func (e *Entry) add(seg, path string) {
 	e.Files[seg] = path
 	if e.Path == "" || mt.After(e.Mtime) {
 		e.Mtime = mt
+		e.Size = size
 		e.Path = path
 	}
 }

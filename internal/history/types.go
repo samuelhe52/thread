@@ -7,6 +7,7 @@ type Entry struct {
 	Agent, ID, Path string
 	Files           map[string]string
 	Mtime           time.Time
+	Size            int64
 }
 type Thread struct {
 	Entry                                                              *Entry
@@ -47,7 +48,7 @@ type Change struct {
 	Op   string `json:"op"`
 }
 type Options struct {
-	FixedStrings                                                                           bool
+	NoCache, FixedStrings                                                                  bool
 	Agent, Cwd, Scope, Pattern, Turns, Roles                                               string
 	Since                                                                                  time.Time
 	JSON, Here, Running, Waiting, All, IncludeSelf, Tools, Outputs, Full, Diff, IgnoreCase bool

@@ -1,73 +1,50 @@
 package history
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
-// Negative prefilter only. Parse candidate transcripts before reporting hits so
-// rewound branches and raw request snapshots cannot leak into results.
-func candidate(path string, needles [][]byte, buf []byte) bool {
-	f, err := Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	keep := 0
-	for _, n := range needles {
-		keep = max(keep, len(n))
-	}
-	if keep >= len(buf) {
-		return true
-	}
-	prev := 0
-	for {
-		n, err := io.ReadFull(f, buf[prev:])
-		chunk := buf[:prev+n]
-		for i, c := range chunk {
-			if c >= 'A' && c <= 'Z' {
-				chunk[i] = c + 32
-			}
-		}
-		for _, needle := range needles {
-			if bytes.Contains(chunk, needle) {
-				return true
-			}
-		}
-		if err != nil {
-			return false
-		}
-		prev = copy(buf, chunk[len(chunk)-keep:])
-	}
+type findResult struct {
+	ID, Agent, Title, Cwd string
+	Updated               time.Time
+	count                 int
+	snips                 []Snippet
+	update                *searchUpdate
 }
-func Find(text string, o Options) error {
-	needle := strings.ToLower(text)
-	var needles [][]byte
-	// Non-ASCII text can appear literally or as JSON surrogate pairs.
-	if strings.IndexFunc(text, func(r rune) bool { return r > 127 }) < 0 {
-		raw := []byte(needle)
-		needles = append(needles, raw)
-		encoded, _ := json.Marshal(needle)
-		if escaped := encoded[1 : len(encoded)-1]; !bytes.Equal(raw, escaped) {
-			needles = append(needles, escaped)
-			if strings.ContainsAny(needle, "<>&") {
-				var b bytes.Buffer
-				enc := json.NewEncoder(&b)
-				enc.SetEscapeHTML(false)
-				_ = enc.Encode(needle)
-				// Strip the quotes and trailing newline added by Encode.
-				if plain := b.Bytes()[1 : b.Len()-2]; !bytes.Equal(raw, plain) {
-					needles = append(needles, plain)
-				}
+
+func searchEntry(e *Entry, idx *searchIndex, rx *regexp.Regexp, scope string) (result findResult) {
+	var key, stamp string
+	if idx != nil {
+		key, stamp = searchKey(e), searchStamp(e)
+		state := idx.states[key]
+		if stamp != "" && state.stamp == stamp && (state.full || !idx.tools) {
+			if !state.hit {
+				return result
 			}
+			stamp = "" // exact verification only
 		}
 	}
+	th, err := loadTranscript(e)
+	if err != nil {
+		return result
+	}
+	if stamp != "" && searchStamp(e) == stamp {
+		result.update = newSearchUpdate(th, key, stamp, idx.tools)
+	}
+	result.count, result.snips = findMatches(th, rx, scope)
+	result.ID, result.Agent, result.Title, result.Cwd, result.Updated = th.ID, th.Agent, th.Title, th.Cwd, th.Updated
+	return result
+}
+
+func Find(text string, o Options) error {
+	rx := regexp.MustCompile("(?i)" + regexp.QuoteMeta(text))
 	entries := make([]*Entry, 0)
 	for _, e := range Index() {
 		if e.Mtime.Before(o.Since) {
@@ -79,40 +56,47 @@ func Find(text string, o Options) error {
 		entries = append(entries, e)
 	}
 	results := make([]map[string]any, 0)
-	scanned := 0
+
+	var idx *searchIndex
+	if !o.NoCache {
+		var err error
+		idx, err = openSearchIndex(text, o.Scope, Index())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "thread: search index unavailable, scanning directly (%v)\n", err)
+		}
+		if idx != nil {
+			defer idx.db.Close()
+		}
+	}
+	// Keep writes outside the parse loop and release each batch promptly.
+	var updates []*searchUpdate
+	pendingBytes := 0
+	// Bound concurrent decoders and speculative work near the result limit.
 	for len(entries) > 0 && len(results) < o.Limit {
-		batch := entries[:min(len(entries), 32)]
-		entries = entries[len(batch):]
-		hits := make([]bool, len(batch))
+		n := min(len(entries), runtime.GOMAXPROCS(0), 4, o.Limit-len(results))
+		// Avoid multiplying peak memory on large or compressed rollouts.
+		for i, e := range entries[:n] {
+			if len(e.Files) > 1 || strings.HasSuffix(e.Path, ".zst") || e.Size > 8<<20 {
+				n = max(1, i)
+				break
+			}
+		}
+		batch := entries[:n]
+		entries = entries[n:]
+		found := make([]findResult, n)
 		var wg sync.WaitGroup
-		n := min(len(batch), runtime.GOMAXPROCS(0), 8)
-		for i := range n {
-			wg.Go(func() {
-				var buf []byte
-				if len(needles) > 0 {
-					buf = make([]byte, 256<<10)
-				}
-				for j := i; j < len(batch); j += n {
-					for _, path := range batch[j].Files {
-						if len(needles) == 0 || candidate(path, needles, buf) {
-							hits[j] = true
-							break
-						}
-					}
-				}
-			})
+		for i, e := range batch {
+			wg.Go(func() { found[i] = searchEntry(e, idx, rx, o.Scope) })
 		}
 		wg.Wait()
-		for i, e := range batch {
-			scanned++
-			if !hits[i] {
-				continue
+		for _, th := range found {
+			if th.update != nil {
+				updates = append(updates, th.update)
+				for _, s := range th.update.fields {
+					pendingBytes += len(s)
+				}
 			}
-			th, err := Load(e)
-			if err != nil {
-				continue
-			}
-			count, snips := FindMatches(th, text, o.Scope)
+			count, snips := th.count, th.snips
 			if count == 0 {
 				continue
 			}
@@ -126,9 +110,14 @@ func Find(text string, o Options) error {
 					fmt.Printf("    +%d more matches\n", count-2)
 				}
 			}
-			if len(results) == o.Limit {
-				break
+		}
+		if len(updates) > 0 && (len(updates) >= 32 || pendingBytes >= 4<<20 || len(entries) == 0 || len(results) == o.Limit) {
+			if err := idx.save(updates); err != nil {
+				fmt.Fprintf(os.Stderr, "thread: cannot update search index, scanning directly (%v)\n", err)
+				idx = nil
 			}
+			updates = nil
+			pendingBytes = 0
 		}
 	}
 	if o.JSON {
@@ -140,7 +129,7 @@ func Find(text string, o Options) error {
 			fmt.Print(" (add --in all to search tool calls and outputs too)")
 		}
 		fmt.Println()
-	} else if len(entries) > 0 && scanned > 0 {
+	} else if len(entries) > 0 {
 		fmt.Printf("[stopped after %d threads, newest first; raise -n for more]\n", o.Limit)
 	}
 	return nil

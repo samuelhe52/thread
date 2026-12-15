@@ -147,13 +147,14 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR",
                                                   "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR",
-                                                  "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HOME", "PATH")}
+                                                  "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "HOME", "PATH")}
         for key in ("PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"):
             self.env[key] = os.environ.pop(key, None)
         self.env["C3TL_CLAUDE"] = os.environ.get("C3TL_CLAUDE")
         os.environ["C3TL_CLAUDE"] = os.path.join(self.tmp, "test-claude")
         os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "state")
         os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp, "config")
+        os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp, "cache")
         os.environ["HOME"] = self.tmp
         os.environ["PATH"] = self.tmp + os.pathsep + os.environ["PATH"]
         self.agy_listing("No saved conversations found.")
@@ -1438,6 +1439,79 @@ class ListFindTests(Base):
         self.claude([dict(type="user", uuid="prompt", message=dict(role="user", content=text))])
         code, out, err = self.run_cli("find", text, "--json")
         self.assertEqual((code, err), (0, ""))
+        self.assertEqual([r["id"] for r in json.loads(out)], [CLAUDE_ID])
+
+    def test_find_index_matches_direct_search(self):
+        self.claude()
+        self.codex()
+        self.omp()
+        for phrase, scope, want in [
+            ("abandoned follow-up", "user", []), ("edited follow-up", "user", [CODEX_ID]),
+            ("implement the feature", "user", [CODEX_ID]), ("also update the docs", "user", [CLAUDE_ID]),
+            ("old question", "user", []), ("tidy the build", "user", [OMP_ID]),
+            ("SECRET_TOKEN", "user", []), ("SECRET_TOKEN", "outputs", [CLAUDE_ID]),
+            ("SECRET_TOKEN", "all", [CLAUDE_ID]), ("swift test", "tools", [CODEX_ID]),
+            ("build", "assistant", [OMP_ID]),
+        ]:
+            with self.subTest(phrase=phrase, scope=scope):
+                args = ("find", phrase, "--in", scope, "--json")
+                direct = self.run_cli(*args, "--no-cache")
+                self.assertEqual(self.run_cli(*args), direct)
+                self.assertEqual(self.run_cli(*args), direct)
+                self.assertEqual((direct[0], direct[2]), (0, ""))
+                self.assertEqual([r["id"] for r in json.loads(direct[1])], want)
+
+    def test_find_index_codex_branch_and_ancestor(self):
+        active = Path(self.codex())
+        base, = [p for p in active.parent.glob("*.jsonl") if p != active]
+        def matches(text):
+            code, out, err = self.run_cli("find", text, "--json")
+            self.assertEqual((code, err), (0, ""))
+            return bool(json.loads(out))
+
+        with sqlite3.connect(Path(self.tmp) / "codex" / "state_5.sqlite") as db:
+            db.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT)")
+            db.execute("INSERT INTO threads VALUES (?,?)", (CODEX_ID, str(active)))
+            db.commit()
+            self.assertFalse(matches("abandoned follow-up"))
+            rows = codex_rows_seg1()
+            rows[2]["payload"]["item"]["content"][0]["text"] = "modified ancestor"
+            write_jsonl(base, rows)
+            self.age(base, 7200)
+            self.assertTrue(matches("modified ancestor"))
+            self.assertFalse(matches("abandoned follow-up"))
+            db.execute("UPDATE threads SET rollout_path=?", (str(base),))
+            db.commit()
+            self.assertTrue(matches("abandoned follow-up"))
+            self.assertFalse(matches("edited follow-up"))
+
+    def test_find_index_refresh(self):
+        def search(*extra):
+            code, out, err = self.run_cli("find", "海洋潮汐", "--json", *extra)
+            self.assertEqual((code, err), (0, ""))
+            return [r["id"] for r in json.loads(out)]
+
+        rows = [dict(type="user", message=dict(content="海洋潮汐"))]
+        first = self.claude(rows, age=120)
+        second = self.claude(rows, sid=CLAUDE_ID2, age=3600)
+        self.assertEqual(search("--no-cache"), [CLAUDE_ID, CLAUDE_ID2])
+        self.assertFalse(list(Path(self.tmp).rglob("v1.sqlite")))
+        self.assertEqual(search("--since", "10m"), [CLAUDE_ID])
+        self.assertEqual(search("-n", "1"), [CLAUDE_ID])
+        self.assertEqual(search(), [CLAUDE_ID, CLAUDE_ID2])
+        cache, = Path(self.tmp).rglob("v1.sqlite")
+        with sqlite3.connect(cache) as db:
+            self.assertEqual(db.execute("select count(*) from sessions").fetchone()[0], 2)
+        write_jsonl(first, [dict(type="user", message=dict(content="unrelated"))])
+        self.assertEqual(search(), [CLAUDE_ID2])
+        os.remove(second)
+        self.assertEqual(search(), [])
+        write_jsonl(first, rows)
+        self.assertEqual(search(), [CLAUDE_ID])
+        cache.write_bytes(b"invalid SQLite file")
+        code, out, err = self.run_cli("find", "海洋潮汐", "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("scanning directly", err)
         self.assertEqual([r["id"] for r in json.loads(out)], [CLAUDE_ID])
 
     def test_find(self):

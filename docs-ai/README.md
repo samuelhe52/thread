@@ -13,3 +13,4 @@ Entries 001–004 were backfilled on 2026-12-15 from the design discussions, Git
 | 005 | 2026-12-16 | [Link the agent skill to the checkout](005-skill-installation/000-plan.md) | Superseded by 002 | [Action](005-skill-installation/001-action.md), [external installer](005-skill-installation/002-external-installer.md) |
 | 006 | 2026-12-16 | [Native OMP review](006-omp-review/000-plan.md) | Implemented | [Action](006-omp-review/001-action.md) |
 | 007 | 2026-12-16 | [Release workers instead of archiving](007-release/000-plan.md) | Implemented | [Action](007-release/001-action.md) |
+| 008 | 2026-12-16 | [Incremental history search](008-search/000-plan.md) | Implemented | [Action](008-search/001-action.md) |

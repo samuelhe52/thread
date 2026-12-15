@@ -190,6 +190,7 @@ func historyCmd(ctx context.Context, cmd string, args []string) error {
 	case "live":
 		f.BoolVar(&o.Waiting, "waiting", false, "only sessions waiting for human input")
 	case "find":
+		f.BoolVar(&o.NoCache, "no-cache", false, "search directly without reading or updating the local search index")
 		f.BoolVar(&o.IncludeSelf, "include-self", false, "include the calling session")
 		f.IntVarP(&o.Limit, "limit", "n", 10, "maximum sessions")
 	case "usage":

@@ -101,10 +101,13 @@ func searchSnippet(text string, match []int, context int) string {
 // FindMatches counts matching fields, not occurrences. Only the first hit in each
 // field contributes a snippet, and only three are returned per thread.
 func FindMatches(th *Thread, text, scope string) (total int, snippets []Snippet) {
+	return findMatches(th, regexp.MustCompile("(?i)"+regexp.QuoteMeta(text)), scope)
+}
+
+func findMatches(th *Thread, rx *regexp.Regexp, scope string) (total int, snippets []Snippet) {
 	if scope == "" {
 		scope = "user,assistant"
 	}
-	rx := regexp.MustCompile("(?i)" + regexp.QuoteMeta(text))
 	for field := range searchFields(th, scope) {
 		if len(snippets) == 3 {
 			if rx.MatchString(field.text) {

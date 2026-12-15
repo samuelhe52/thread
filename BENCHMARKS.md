@@ -106,3 +106,18 @@ An earlier, separate analysis of 172 pre-CLI reads found a median of three tool 
 | Last reply only | 1,200 | 30% |
 
 That simulation counted facts cited in historical agents' replies. Dropping tool calls cost about one percentage point at 8k. An outline of short prompt–reply pairs with extra detail for recent turns did worse than shortening older messages. Neither result is a blind QA score.
+
+## Incremental history search
+
+2026-12-16, macOS arm64. CLI wall time in milliseconds, median of five runs on a temporary Claude store. Both binaries were started once before timing. Cold means a fresh SQLite index with the OS file cache left intact. Warm means an index already built by a search for `usage`. Each command used `find TEXT --in user -n 150 --json`. Warm JSON matched the baseline for each row.
+
+| Prompt search | Matching sessions | Before (`45777f2`) | Cold | Warm |
+| --- | ---: | ---: | ---: | ---: |
+| Word repeated in assistant metadata | 4 | 437.4 | 190.7 | 26.2 |
+| Sparse word unique to prompts | 4 | 51.6 | 191.0 | 27.2 |
+| Missing word | 0 | 29.7 | 190.6 | 13.4 |
+| Common prompt word | 124 | 434.9 | unmeasured | 176.0 |
+
+The fixture contained 128 files totaling 132.6 MB. Each had one prompt and 256 pairs of short assistant replies with usage metadata and repetitive 3.6 KB tool results. The dialogue index occupied 72 KiB. Appending one matching prompt to one file before each query took 17.8 ms per search including refresh. This tool-heavy fixture favors small dialogue indexes. It does not measure indexing tool output or long, varied conversations.
+
+A separate SQLite comparison used 1,000 synthetic dialogue strings of 2,000 words each, drawn from a small vocabulary. For a term in ten sessions, scanning normalized text with `instr` took 26.8 ms per query versus 0.06 ms to intersect two trigrams with FTS5 (`detail=column`, contentless). These means over ten queries exclude verification. Building the tables took 40 ms and 339 ms respectively. The index trades slower initial ingestion for faster repeated candidate selection.

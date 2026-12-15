@@ -12,7 +12,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	defer os.RemoveAll(root)
-	for _, key := range []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "THREAD_OMP_DIR", "OMP_DAEMON_DIR"} {
+	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "THREAD_OMP_DIR", "OMP_DAEMON_DIR"} {
 		if err := os.Setenv(key, root); err != nil {
 			panic(err)
 		}

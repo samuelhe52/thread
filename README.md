@@ -73,6 +73,14 @@ thread review --agent claude --base main    # native code review
 > [!WARNING]
 > By default, Claude and Codex workers have full access and never ask for permission (`bypassPermissions` and `danger-full-access`). OMP workers use your OMP defaults. Set [restrictions](docs/guide.md#permissions) before giving a worker untrusted input.
 
+## Searching history
+
+`find` searches user and assistant messages in sessions modified within the last 30 days, newest first. Try `thread find 'flaky test' --in user --since 7d` for a recent prompt and widen the window as needed. `-n` limits matching sessions. A miss can still scan the entire window.
+
+For queries of three or more characters, the first search indexes dialogue as it goes. Later queries can skip unchanged sessions that cannot match. Searching tool calls, outputs or diffs also indexes those fields and can take longer. Shorter queries scan directly. Use `--no-cache` to bypass the index for one search.
+
+The index lives under `thread/find` in the OS user cache directory (`~/Library/Caches/thread/find` on macOS). It stores searchable three-character fragments without message bodies or positions. Treat it as sensitive. To clear it, remove that directory while no searches are running. The next eligible search rebuilds it.
+
 ## Documentation
 
 - [Guide](docs/guide.md): reading options, permissions, launch presets, skill installation and session locations

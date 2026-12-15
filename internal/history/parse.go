@@ -16,6 +16,15 @@ const runningWindow = 15 * time.Minute
 // Load reconstructs the active transcript. Status is a transcript estimate;
 // callers with access to a live runtime can refine it afterwards.
 func Load(e *Entry) (*Thread, error) {
+	th, err := loadTranscript(e)
+	if err == nil {
+		th.findMentions()
+	}
+	return th, err
+}
+
+// Searching doesn't need the transcript-wide UUID scan for related sessions.
+func loadTranscript(e *Entry) (*Thread, error) {
 	th := &Thread{Entry: e, Agent: e.Agent, ID: e.ID, Segments: 1, Status: "unknown"}
 	var err error
 	switch e.Agent {
@@ -52,7 +61,6 @@ func Load(e *Entry) (*Thread, error) {
 	if th.Updated.IsZero() {
 		th.Updated = e.Mtime
 	}
-	th.findMentions()
 	return th, nil
 }
 
