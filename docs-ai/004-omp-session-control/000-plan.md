@@ -44,3 +44,7 @@ A managed worker can't ask a person anything. `thread` cancels its dialogs so th
 These findings come from reading upstream OMP 19.6.1 source and the documentation bundled with 19.5.1 on 2026-12-15, not from running the alternatives. The oldest OMP version that supports resume is unknown.
 
 **If P2 is revisited,** first decide whether the user needs OMP's real terminal interface. If so, host it in a background PTY with the extension, and prove that it reports settlement as reliably as RPC. If a simpler view is enough, a `thread attach` client can keep the RPC worker. `omp join` can't attach to an RPC worker, because only interactive sessions host Collab.
+
+## Amendments
+
+- 2026-12-15 — [Detect installed and running extension versions](002-extension-upgrades.md)

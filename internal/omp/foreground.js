@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 
+const extensionVersion = "THREAD_EXTENSION_VERSION";
 const dir = "THREAD_SOCKET_DIR";
 const textOf = m => typeof m.content === "string" ? m.content :
     m.content.filter(c => c.type === "text").map(c => c.text).join("");
@@ -106,7 +107,7 @@ function serve(pi, ctx) {
         verify();
         switch (r.Command) {
             case "target": return { target: target() };
-            case "status": return { result: { ...snapshot(),
+            case "status": return { result: { ...snapshot(), extensionVersion,
                 recent: events(0, count, r.Last, r.Chars, r.Turns).events } };
             case "result": return { result: { ...snapshot(), ...reply(latest ?? current) } };
             case "watch":

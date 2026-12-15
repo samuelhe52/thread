@@ -67,11 +67,16 @@ func exchange(ctx context.Context, conn net.Conn, req control.Request) (response
 }
 
 // Keep the path short even on Darwin, where TMPDIR may itself exceed the
-// sockaddr_un limit. Never follow a pre-created symlink in the shared /tmp.
-func socketDir(create bool) (string, error) {
+// sockaddr_un limit.
+func socketDirPath() string {
 	key := os.Getenv("HOME") + "\x00" + os.Getenv("THREAD_OMP_DIR") + "\x00" + os.Getenv("PI_CODING_AGENT_DIR")
 	hash := sha256.Sum256([]byte(key))
-	dir := fmt.Sprintf("/tmp/thread-omp-%d-%x", os.Geteuid(), hash[:6])
+	return fmt.Sprintf("/tmp/thread-omp-%d-%x", os.Geteuid(), hash[:6])
+}
+
+// Never follow a pre-created symlink in the shared /tmp.
+func socketDir(create bool) (string, error) {
+	dir := socketDirPath()
 	if create {
 		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", err
@@ -318,6 +323,9 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 		}
 		// A lost response is not a failed dial. Never resubmit to another owner.
 		v, err := exchange(ctx, conn, r)
+		if err == nil && r.Command == "status" && v.Result["transport"] == "foreground" {
+			checkLoadedExtension(v.Result)
+		}
 		return v.Result, err
 	}
 	if !unavailable(err) {

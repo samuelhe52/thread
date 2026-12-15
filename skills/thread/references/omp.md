@@ -7,7 +7,7 @@
 | Saved, inactive main session | `queue` resumes it as a managed worker |
 | Other running TUI or externally launched background session | Read only |
 
-Absence from `live` doesn't prove a session is inactive. There is no `review` for OMP.
+Absence from `live` doesn't prove a session is inactive. `thread review` doesn't support OMP. Use `/review` in the OMP terminal.
 
 OMP wakes on background-job output or completion, and `wait` follows those wake-ups. Let the worker monitor its own jobs.
 
@@ -19,6 +19,8 @@ OMP wakes on background-job output or completion, and `wait` follows those wake-
 
 ## Foreground terminals
 
-Install the extension only when the user asks: `thread omp install` (`--profile NAME` for a named profile), then restart OMP.
+`thread omp status` checks the installed copy. `thread status ID` checks the version running in a connected terminal. If only the running version is stale, restart OMP.
+
+Install or upgrade only when the user asks. Run `thread omp install`, then restart OMP. Add `--profile NAME` to `omp status` and `omp install` for a named profile.
 
 `queue` waits for the user's work too. `stop` interrupts without closing the terminal. Model and effort overrides, `archive` and `--kill-processes` are unsupported. Questions and approvals must be answered in the original terminal.

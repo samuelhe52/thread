@@ -82,7 +82,7 @@ Control commands return JSON. `finished` means the work settled, not that it suc
 |---|---|
 | [Claude Code](skills/thread/references/claude.md) | `steer` interrupts, then resumes. Launch settings are fixed. |
 | [Codex](skills/thread/references/codex.md) | `steer` adds input to the running turn. |
-| [OMP](skills/thread/references/omp.md) | `queue` can resume an inactive conversation. An optional extension controls a foreground terminal. No `review`. |
+| [OMP](skills/thread/references/omp.md) | `queue` can resume an inactive conversation. An optional extension controls a foreground terminal. For reviews, use `/review` in OMP. |
 
 ### OMP sessions
 
@@ -96,6 +96,8 @@ To let `thread` interact with an open OMP terminal, install the extension and re
 thread omp install                  # default profile
 thread omp install --profile work   # named profile
 ```
+
+After updating `thread`, run `thread omp status` (add `--profile work` for a named profile). It checks the file without changing it. If `extensionStatus` is `stale`, rerun the matching install command and restart OMP. If the file is `current` but `thread status ID` reports a `stale` extension in a running terminal, just restart that terminal's OMP session.
 
 The extension lets local processes running as your user read live activity, submit prompts and interrupt work. Questions, approvals, settings changes and closing the session stay in the terminal. To disable it, remove the file at the printed path and restart OMP.
 

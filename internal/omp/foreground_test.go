@@ -47,12 +47,73 @@ func TestExtensionInstall(t *testing.T) {
 	if _, err := Install("default"); err == nil {
 		t.Fatal("overwrote an unrelated extension")
 	}
+	if _, err := ExtensionStatus(""); err == nil {
+		t.Fatal("treated an unrelated extension as upgradable")
+	}
 	if _, err := Install("../other"); err == nil {
 		t.Fatal("accepted an invalid profile")
 	}
 	out, err := Install("work")
 	if err != nil || out["path"] != filepath.Join(os.Getenv("HOME"), ".omp/profiles/work/agent/extensions/thread.js") {
 		t.Fatalf("profile: %v %v", out, err)
+	}
+}
+
+func TestExtensionUpgrade(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PI_CONFIG_DIR", "")
+	dir := socketDirPath()
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	check := func(want string) control.Result {
+		t.Helper()
+		out, err := ExtensionStatus("work")
+		if err != nil || out["extensionStatus"] != want || out["expectedVersion"] != extensionVersion {
+			t.Fatalf("want %s: %v %v", want, out, err)
+		}
+		return out
+	}
+	path := check("missing")["path"].(string)
+	for _, p := range []string{dir, filepath.Dir(path)} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("status created %s", p)
+		}
+	}
+	install := func() {
+		t.Helper()
+		out, err := Install("work")
+		if err != nil || out["extensionVersion"] != extensionVersion || check("current")["extensionVersion"] != extensionVersion {
+			t.Fatalf("install: %v %v", out, err)
+		}
+	}
+	install()
+	for _, source := range []string{
+		"// Installed by thread omp install\n// legacy, no version\n",
+		strings.Replace(string(renderedExtension()), extensionVersion, "0000000000000000", 1),
+		string(renderedExtension()) + "// local edit\n",
+	} {
+		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out := check("stale")
+		if !strings.Contains(out["note"].(string), "thread omp install --profile work") {
+			t.Fatal(out)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != source {
+			t.Fatal("status changed the installed copy")
+		}
+		install()
+	}
+	// The same profile can have a different socket namespace.
+	t.Setenv("THREAD_OMP_DIR", t.TempDir())
+	check("stale")
+}
+
+func TestLoadedExtensionUpgrade(t *testing.T) {
+	for _, out := range []control.Result{{}, {"extensionVersion": "old"}} {
+		checkLoadedExtension(out)
+		if out["extensionStatus"] != "stale" || !strings.Contains(out["note"].(string), "restart OMP") {
+			t.Fatal(out)
+		}
 	}
 }
 
@@ -127,6 +188,9 @@ func TestForegroundLifecycle(t *testing.T) {
 			t.Fatal(action, err)
 		}
 		return r
+	}
+	if got := call("status"); got["extensionStatus"] != "current" || got["extensionVersion"] != extensionVersion {
+		t.Fatal(got)
 	}
 	for _, req := range []control.Request{{Command: "archive"}, {Command: "stop", KillProcesses: true}, {Command: "queue", Model: "custom"}, {Command: "steer", Message: "idle"}, {Command: "queue", Message: "reject"}} {
 		req.ID = id

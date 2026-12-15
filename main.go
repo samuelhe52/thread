@@ -46,6 +46,7 @@ Control (Claude, Codex, OMP):
   models --agent A   Supported models and inference settings
   roles              Configured launch presets
   omp install        Enable foreground OMP control [--profile NAME]
+  omp status         Check the installed extension [--profile NAME]
 
 Use thread COMMAND --help for flags. REF accepts an ID, unique prefix, title,
 transcript path, or codex://threads/ link. Control commands emit JSON.`
@@ -70,13 +71,17 @@ func run(ctx context.Context, args []string) int {
 		err = omp.Serve(args)
 	case "omp":
 		controlCmd = true
-		f := flags("omp", "install [--profile NAME]")
-		profile := f.String("profile", "", "install for a named OMP profile")
+		const usage = "install|status [--profile NAME]"
+		f := flags("omp", usage)
+		profile := f.String("profile", "", "select a named OMP profile")
 		if err = f.Parse(args); err == nil {
-			if f.NArg() != 1 || f.Arg(0) != "install" {
-				err = errors.New("usage: thread omp install [--profile NAME]")
-			} else {
+			switch {
+			case f.NArg() == 1 && f.Arg(0) == "install":
 				data, err = omp.Install(*profile)
+			case f.NArg() == 1 && f.Arg(0) == "status":
+				data, err = omp.ExtensionStatus(*profile)
+			default:
+				err = errors.New("usage: thread omp " + usage)
 			}
 		}
 	case "read", "meta", "grep", "changes", "find", "list", "live", "usage":

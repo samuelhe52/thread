@@ -717,6 +717,26 @@ for line in sys.stdin:
         self.assertEqual(code, 0, out + err)
         return json.loads(out)
 
+    def test_omp_extension_status(self):
+        code, out, err = self.run_cli("omp", "status")
+        self.assertEqual((code, err), (0, ""))
+        info = json.loads(out)
+        self.assertEqual(info["extensionStatus"], "missing")
+        path = os.path.join(self.tmp, "omp", "extensions", "thread.js")
+        self.assertEqual(info["path"], path)
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("// Installed by thread omp install\n")
+        code, out, err = self.run_cli("omp", "status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["extensionStatus"], "stale")
+
+    def test_omp_review_points_to_native_command(self):
+        code, out, _ = self.run_cli("review", "--agent", "omp")
+        self.assertEqual(code, 1)
+        self.assertIn("thread review does not support OMP", json.loads(out)["error"])
+        self.assertIn("/review", json.loads(out)["error"])
+
     def test_omp_queue_resumes_idle_prefix_and_waits_for_settlement(self):
         cwd = self.saved_omp()
         try:

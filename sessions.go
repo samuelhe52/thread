@@ -219,7 +219,7 @@ func controlCmdRun(ctx context.Context, cmd string, args []string) (any, error) 
 			return nil, err
 		}
 		if cmd == "review" && r.Agent == "omp" {
-			return nil, errors.New("OMP has no built-in review command")
+			return nil, errors.New("thread review does not support OMP. Run /review in an OMP terminal")
 		}
 		if dry {
 			return resolved(r), nil
