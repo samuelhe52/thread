@@ -323,7 +323,7 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 				budget += r.Wait
 			case "queue":
 				budget += r.Previous + 4*45*time.Second
-			case "archive", "stop", "steer":
+			case "release", "stop", "steer":
 				budget += 45 * time.Second
 			}
 			var cancel context.CancelFunc

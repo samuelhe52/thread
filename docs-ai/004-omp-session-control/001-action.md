@@ -10,7 +10,7 @@
 
 ## Outcome & current state (as of 2026-12-16)
 
-P0 is in `internal/omp/resume.go` and `worker.go`. P1 is in `foreground.js` and `install.go`. The maintainer closed interactive attachment (P2) as not planned on 2026-12-16. To take over in a terminal, archive the managed worker and reopen its conversation with `omp --resume ID`.
+P0 is in `internal/omp/resume.go` and `worker.go`. P1 is in `foreground.js` and `install.go`. The maintainer closed interactive attachment (P2) as not planned on 2026-12-16. To take over in a terminal, run `thread release ID` and then the command it returns ([007](../007-release/000-plan.md) replaced `archive`).
 
 ## Evidence
 

@@ -10,6 +10,6 @@ Codex launches with full access and no approvals by default. `thread` preserves 
 
 Run long reviews in the background. A review may keep running after a disconnect or timeout, so check `status` before starting another.
 
-## Stop and archive
+## Stop
 
-`stop` interrupts the turn, but its commands may survive. `stop --kill-processes` also ends them and keeps the thread usable. `archive` ends them and archives the thread.
+`stop` interrupts the turn, but its commands may survive. `stop --kill-processes` also ends them and keeps the thread usable. There is nothing to `release`. Don't run `codex archive` unless the user asks: it files away the thread and its subagents.

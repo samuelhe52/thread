@@ -41,6 +41,12 @@ func (w *worker) initialize(ctx context.Context, r control.Request) error {
 	if err != nil {
 		return err
 	}
+	if r.Profile == "" {
+		var ok bool
+		if r.Profile, ok = os.LookupEnv("OMP_PROFILE"); !ok {
+			r.Profile = os.Getenv("PI_PROFILE")
+		}
+	}
 	if w.saved == nil {
 		if err := rememberLaunch(r, state); err != nil {
 			return err
@@ -156,7 +162,7 @@ func (w *worker) command(ctx context.Context, r control.Request) (control.Result
 	switch r.Command {
 	case "status", "wait", "result", "watch":
 		return w.query(ctx, r)
-	case "queue", "steer", "stop", "archive":
+	case "queue", "steer", "stop", "release":
 	default:
 		return nil, fmt.Errorf("unsupported OMP command %q", r.Command)
 	}
@@ -208,9 +214,26 @@ func (w *worker) command(ctx context.Context, r control.Request) (control.Result
 				return nil, err
 			}
 			out["steered"] = true
-		case "stop", "archive":
+		case "release":
+			// Hold mutate through shutdown: it cancels pending submissions
+			// before they can acquire the worker and send another prompt.
+			if !active {
+				state, err := w.state(ctx)
+				if err != nil {
+					return nil, err
+				}
+				active = state.IsSettled == nil || !*state.IsSettled
+			}
 			if active {
-				if err := w.rpc.call(ctx, "abort_and_restore_queue", nil, nil); err != nil && r.Command != "archive" && !r.KillProcesses {
+				return nil, errors.New("OMP session is still active; use `wait` or `stop` first")
+			}
+			if err := w.shutdown(); err != nil {
+				return nil, err
+			}
+			return control.Result{"threadId": w.target.ID, "released": true, "resume": w.resumeCommand()}, nil
+		case "stop":
+			if active {
+				if err := w.rpc.call(ctx, "abort_and_restore_queue", nil, nil); err != nil && !r.KillProcesses {
 					return nil, err
 				}
 			}
@@ -218,7 +241,7 @@ func (w *worker) command(ctx context.Context, r control.Request) (control.Result
 			out = w.snapshot(t)
 			w.mu.Unlock()
 			out["interrupted"] = active
-			if r.Command == "archive" || r.KillProcesses {
+			if r.KillProcesses {
 				if err := w.shutdown(); err != nil {
 					return nil, err
 				}
@@ -226,8 +249,7 @@ func (w *worker) command(ctx context.Context, r control.Request) (control.Result
 				if active {
 					out["turnStatus"] = "interrupted"
 				}
-				out["archived"] = r.Command == "archive"
-				out["resume"] = "omp --resume " + r.ID
+				out["resume"] = w.resumeCommand()
 			}
 		}
 		return out, nil
@@ -278,7 +300,7 @@ func Serve(args []string) error {
 		cancel()
 		err := w.rpc.close()
 		// A tool that outlived native disposal still belongs to this worker's
-		// process group. Do not leave it running after archive or hard stop.
+		// process group. Do not leave it running after shutdown.
 		w.rpc.kill()
 		return err
 	})

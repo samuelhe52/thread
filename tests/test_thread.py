@@ -3,6 +3,7 @@ import hashlib
 import datetime
 import json
 import os
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -147,7 +148,8 @@ class Base(unittest.TestCase):
         self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "THREAD_OMP_DIR",
                                                   "CLAUDE_CODE_SESSION_ID", "CODEXCTL_SOCK", "OMP_DAEMON_DIR",
                                                   "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HOME", "PATH")}
-        self.env["PI_CODING_AGENT_DIR"] = os.environ.pop("PI_CODING_AGENT_DIR", None)
+        for key in ("PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE"):
+            self.env[key] = os.environ.pop(key, None)
         self.env["C3TL_CLAUDE"] = os.environ.get("C3TL_CLAUDE")
         os.environ["C3TL_CLAUDE"] = os.path.join(self.tmp, "test-claude")
         os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "state")
@@ -768,6 +770,9 @@ for line in sys.stdin:
                 state["model"] = dict(provider=req["provider"], id=req["modelId"])
             response["data"] = dict(cancelled=case == "cancelled")
     elif cmd == "get_state":
+        if gate and case == "started" and os.path.getsize(log):
+            with socket.create_connection(("127.0.0.1", gate), 5) as ready:
+                ready.recv(1)
         response["data"] = state
     elif cmd == "get_available_commands":
         description = "Overridden" if case == "review-shadowed" else "Launch interactive code review"
@@ -830,7 +835,7 @@ for line in sys.stdin:
             response.update(success=False, error="unexpected submission")
             emit(**response)
             continue
-        if case == "managed":
+        if case == "managed" and cmd == "prompt":
             with open(sys.argv[sys.argv.index("--config") + 1]) as src:
                 config = json.load(src)
             record("options", *(sys.argv[sys.argv.index(k) + 1] if k in sys.argv else None
@@ -844,6 +849,8 @@ for line in sys.stdin:
         emit(type="agent_start")
         emit(type="agent_end", yielded=True)
         emit(type="prompt_result", id=req["id"], agentInvoked=True, status="completed", sessionSettled=False)
+    elif cmd == "abort_and_restore_queue":
+        emit(type="session_settled")
     elif cmd == "steer":
         emit(type="agent_start")
         emit(type="message_end", message=dict(role="assistant", content=[dict(type="text", text="Finished after wake")]))
@@ -925,7 +932,7 @@ if case.startswith("review"):
                     self.assertNotIn("review", followup)
                     self.assertNotIn("target", followup)
                 finally:
-                    self.omp_control("archive", OMP_ID)
+                    self.omp_control("release", OMP_ID)
 
     def test_omp_review_timeout_and_wake(self):
         cwd = self.saved_omp("review-wake")
@@ -938,7 +945,7 @@ if case.startswith("review"):
             done = self.omp_control("wait", OMP_ID, "--seconds", "2")
             self.assertEqual((done["turnId"], done["review"]), (out["turnId"], "Finished after wake"))
         finally:
-            self.omp_control("archive", OMP_ID)
+            self.omp_control("release", OMP_ID)
 
     def test_omp_review_rejects_unavailable_targets(self):
         for case, args, reason in [
@@ -971,32 +978,61 @@ if case.startswith("review"):
             # The first yield has an outstanding wake. The detached worker must still accept steering.
             pending = self.omp_control("wait", OMP_ID, "--seconds", "0.02")
             self.assertFalse(pending["finished"])
+            code, out, _ = self.run_cli("release", OMP_ID, "--agent", "omp")
+            self.assertNotEqual(code, 0, out)
+            self.assertRegex(json.loads(out)["error"], "wait.*stop")
             self.assertTrue(self.omp_control("steer", OMP_ID, "finish")["steered"])
             done = self.omp_control("wait", OMP_ID, "--seconds", "2")
             self.assertTrue(done["finished"])
             self.assertEqual((done["turnId"], done["turnStatus"], done["text"]),
                              (queued["turnId"], "completed", "Finished after wake"))
         finally:
-            archived = self.run_cli("archive", OMP_ID, "--agent", "omp")
-        self.assertEqual(archived[0], 0, archived)
-        self.assertTrue(json.loads(archived[1])["archived"])
+            released = self.omp_control("release", OMP_ID)
+        self.assertTrue(released["released"])
+        self.assertEqual(released["resume"], "omp --resume " + OMP_ID)
         self.assertEqual(self.omp_control("status", OMP_ID)["threadStatus"], "disconnected")
         self.assertIn("Build script tidied.", json.dumps(self.read_session(OMP_ID)))
 
-    def test_omp_queue_restores_archived_launch_restrictions(self):
+    def test_omp_release_excludes_queue_during_settlement_check(self):
+        with socket.socket() as gate, ThreadPoolExecutor(1) as pool:
+            gate.bind(("127.0.0.1", 0))
+            gate.settimeout(5)
+            gate.listen()
+            cwd = self.saved_omp("started", gate.getsockname()[1])
+            try:
+                self.omp_control("start", "original", "--cwd", cwd)
+                self.omp_control("steer", OMP_ID, "finish")
+                self.omp_control("wait", OMP_ID, "--seconds", "2")
+                release = pool.submit(self.omp_control, "release", OMP_ID)
+                # Keep native get_state pending while a second CLI tries to submit.
+                with gate.accept()[0]:
+                    code, out, _ = self.run_cli("queue", OMP_ID, "racing", "--max-wait-previous", "0.05")
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("nothing was queued", json.loads(out)["error"])
+                self.assertTrue(release.result()["released"])
+                self.assertEqual([e[1] for e in self.omp_events() if e[0] == "prompt"], ["original"])
+            finally:
+                self.run_cli("stop", OMP_ID, "--kill-processes", "--agent", "omp")
+
+    def test_omp_queue_restores_released_launch_restrictions(self):
         cwd = self.saved_omp("managed")
         try:
             self.omp_control("start", "original", "--cwd", cwd, "--profile", "work", "--tools", "read",
                              "--approval-mode", "always-ask", "--compact-at", "150k", "--tier", "default",
                              "-c", "providers.cacheWarming=off")
-            self.omp_control("archive", OMP_ID)
+            self.omp_control("steer", OMP_ID, "finish")
+            self.omp_control("wait", OMP_ID, "--seconds", "2")
+            released = self.omp_control("release", OMP_ID)
+            self.assertEqual(shlex.split(released["resume"]), ["omp", "--profile", "work", "--resume", OMP_ID])
             self.omp_control("queue", OMP_ID, "continue")
             launch = self.omp_control("status", OMP_ID)["launch"]
             self.assertEqual((launch["requestedCompactAt"], launch["requestedTier"]), (150000, "default"))
             self.assertEqual([e for e in self.omp_events() if e[0] == "options"],
                              [["options", "work", "read", "always-ask", "off"]] * 2)
         finally:
-            self.run_cli("archive", OMP_ID, "--agent", "omp")
+            stopped = self.omp_control("stop", OMP_ID, "--kill-processes")
+        self.assertTrue(stopped["interrupted"])
+        self.assertEqual(stopped["resume"], released["resume"])
 
     def test_omp_queue_refuses_to_drop_or_persist_sensitive_launch_options(self):
         secret = "private-launch-value"
@@ -1007,7 +1043,7 @@ if case.startswith("review"):
                 cwd = self.saved_omp("started")
                 try:
                     self.omp_control("start", "original", "--cwd", cwd, flag, value)
-                    self.omp_control("archive", OMP_ID)
+                    self.omp_control("stop", OMP_ID, "--kill-processes")
                     code, out, err = self.run_cli("queue", OMP_ID, "do not send")
                     self.assertNotEqual(code, 0, out + err)
                     self.assertTrue(json.loads(out)["error"])
@@ -1018,7 +1054,7 @@ if case.startswith("review"):
                             with open(os.path.join(root, name), "rb") as f:
                                 self.assertNotIn(secret.encode(), f.read())
                 finally:
-                    self.run_cli("archive", OMP_ID, "--agent", "omp")
+                    self.run_cli("stop", OMP_ID, "--kill-processes", "--agent", "omp")
 
     def test_omp_queue_rejects_unsafe_resume_without_submitting(self):
         before_open = ("held", "unknown", "malformed", "wrong-header", "missing-cwd")
@@ -1027,7 +1063,7 @@ if case.startswith("review"):
                 self.saved_omp(case)
                 code, out, err = self.run_cli("queue", OMP_ID, "do not send")
                 if code == 0:
-                    self.run_cli("archive", OMP_ID, "--agent", "omp")
+                    self.run_cli("stop", OMP_ID, "--kill-processes", "--agent", "omp")
                 self.assertNotEqual(code, 0, out + err)
                 self.assertTrue(json.loads(out)["error"])
                 events = self.omp_events()
@@ -1042,7 +1078,7 @@ if case.startswith("review"):
             self.assertRegex(json.loads(out)["error"], r"unknown|unconfirmed|may have|retry")
             self.assertEqual([e[:3] for e in self.omp_events() if e[0] != "open"], [["prompt", "only once", OMP_ID]])
         finally:
-            self.run_cli("archive", OMP_ID, "--agent", "omp")
+            self.run_cli("stop", OMP_ID, "--kill-processes", "--agent", "omp")
 
     def test_concurrent_omp_queue_cannot_launch_a_second_owner(self):
         with socket.socket() as gate, ThreadPoolExecutor(1) as pool:
@@ -1064,7 +1100,7 @@ if case.startswith("review"):
                 self.assertEqual([e for e in events if e[0] != "open"],
                                  [["prompt", "first", OMP_ID, cwd, dict(provider="chosen", id="new"), "low"]])
             finally:
-                self.run_cli("archive", OMP_ID, "--agent", "omp")
+                self.run_cli("stop", OMP_ID, "--kill-processes", "--agent", "omp")
 
     def test_omp_profile_and_launcher_disconnect(self):
         path = os.path.join(self.tmp, "profile", "sessions", "-work-omp", f"session_{OMP_ID}.jsonl")
@@ -1097,7 +1133,7 @@ for line in sys.stdin:
                         client.settimeout(5)
                         req = dict(command="start", message="go")
                         if disconnect:
-                            req["profile"] = "work"
+                            req["profile"] = "work's $(echo unsafe)"
                         else:
                             req["env"] = {"PI_CODING_AGENT_DIR": os.path.join(self.tmp, "profile")}
                         client.sendall(json.dumps(req).encode() + b"\n")
@@ -1110,7 +1146,10 @@ for line in sys.stdin:
                             self.assertEqual(json.loads(client.recv(8192))["result"]["threadId"], OMP_ID)
                         code, out, _ = self.run_cli("status", OMP_ID, "--agent", "omp")
                         self.assertEqual(code, 0, out)
-                        self.assertEqual(self.run_cli("archive", OMP_ID, "--agent", "omp")[0], 0)
+                        released = self.omp_control("release", OMP_ID)
+                        if disconnect:
+                            self.assertEqual(shlex.split(released["resume"]),
+                                             ["omp", "--profile", req["profile"], "--resume", OMP_ID])
                         self.assertEqual(proc.wait(timeout=5), 0)
                         self.assertIn("Build script tidied.", json.dumps(self.read_session(OMP_ID)))
                     finally:
@@ -1128,6 +1167,94 @@ for line in sys.stdin:
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads(out)["threadId"], CLAUDE_ID)
 
+    def test_release_codex_without_daemon(self):
+        self.codex()
+        for ref in (CODEX_ID, CODEX_ID[:8]):
+            with self.subTest(ref=ref):
+                code, out, _ = self.run_cli("release", ref)
+                self.assertNotEqual(code, 0, out)
+                result = json.loads(out)
+                self.assertEqual(result["threadId"], CODEX_ID)
+                self.assertIn("nothing to release", result["error"])
+
+    def test_claude_stop_then_release_between_processes(self):
+        self.claude()
+        state = Path(self.tmp, "job")
+        self.claude_cli(f'''
+from pathlib import Path
+job = Path({str(state)!r})
+state = job.read_text()
+if sys.argv[1] == "agents":
+    print(json.dumps([dict(sessionId="{CLAUDE_ID}", id="11111111", kind="background", state=state)]))
+elif sys.argv[1:] == ["stop", "11111111"] and state in ("working", "blocked"):
+    if job.with_suffix(".refuse").exists():
+        sys.exit("stop refused")
+    job.write_text("stopped")
+elif sys.argv[1:] != ["rm", "11111111"] or state != "stopped":
+    sys.exit("unexpected command")
+''')
+        for initial in ("working", "blocked"):
+            with self.subTest(initial=initial):
+                state.write_text(initial)
+                code, out, _ = self.run_cli("release", CLAUDE_ID)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("stop", json.loads(out)["error"])
+                state.with_suffix(".refuse").touch()
+                code, out, _ = self.run_cli("stop", CLAUDE_ID)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("stop refused", json.loads(out)["error"])
+                state.with_suffix(".refuse").unlink()
+                for expected in (True, False):
+                    code, out, _ = self.run_cli("stop", CLAUDE_ID)
+                    self.assertEqual(code, 0, out)
+                    self.assertIs(json.loads(out)["stopped"], expected)
+                code, out, _ = self.run_cli("release", CLAUDE_ID)
+                self.assertEqual(code, 0, out)
+                self.assertTrue(json.loads(out)["released"])
+
+    def test_claude_release_only_removes_settled_background_sessions(self):
+        self.claude()
+        log = os.path.join(self.tmp, "removed")
+        job = Path(os.environ["CLAUDE_CONFIG_DIR"], "jobs", "11111111", "state.json")
+        job.parent.mkdir(parents=True)
+        for fields, tasks in [({"kind": "interactive"}, 0), ({"status": "busy"}, 0),
+                              ({"state": "blocked"}, 0), ({"state": "working"}, 0), ({"status": "idle"}, 1)]:
+            with self.subTest(fields=fields, tasks=tasks):
+                row = dict(sessionId=CLAUDE_ID, id="11111111", kind="background", pid=1)
+                row.update(fields)
+                job.write_text(json.dumps({"inFlight": {"tasks": tasks}}))
+                self.claude_cli(f'''
+if sys.argv[1] == "agents":
+    print(json.dumps([{row!r}]))
+else:
+    open({log!r}, "w").close()
+''')
+                code, out, _ = self.run_cli("release", CLAUDE_ID)
+                self.assertNotEqual(code, 0, out)
+                self.assertFalse(os.path.exists(log))
+                if row["kind"] == "background":
+                    self.assertRegex(json.loads(out)["error"], "wait.*stop")
+
+        self.claude_cli(f'''
+if sys.argv[1] == "agents":
+    print(json.dumps([dict(sessionId="{CLAUDE_ID}", id="11111111", kind="background", state="done")]))
+elif sys.argv[1:] == ["rm", "11111111"]:
+    if not os.path.exists({log!r}):
+        open({log!r}, "w").close()
+        sys.exit("refusing to discard unpushed commits")
+else:
+    sys.exit("unexpected arguments")
+''')
+        code, out, _ = self.run_cli("release", CLAUDE_ID)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("refusing to discard unpushed commits", json.loads(out)["error"])
+        code, out, _ = self.run_cli("release", CLAUDE_ID)
+        self.assertEqual(code, 0, out)
+        released = json.loads(out)
+        self.assertTrue(released["released"])
+        self.assertEqual(released["resume"], "claude --resume " + CLAUDE_ID)
+        self.assertIn("worktree", released["note"])
+
     def test_concurrent_claude_queue_cannot_interrupt_handoff(self):
         path = self.claude([])
         self.claude_cli(f'''
@@ -1141,6 +1268,9 @@ elif sys.argv[1] == "--bg":
                                 capture_output=True, text=True, timeout=3)
         with open("second.json", "w") as dest:
             dest.write(result.stdout)
+        release = subprocess.run([{binary!r}, "release", "{CLAUDE_ID}"], capture_output=True, text=True, timeout=3)
+        with open("release.json", "w") as dest:
+            dest.write(release.stdout)
     with open({path!r}, "a") as dest:
         print(json.dumps({{"type":"user","promptId":message,"message":{{"content": message}}}}), file=dest)
     print("backgrounded · 11111111")
@@ -1153,6 +1283,8 @@ else:
         self.assertEqual(json.loads(result.stdout)["turnId"], "first")
         with open(os.path.join(self.tmp, "second.json")) as f:
             self.assertIn("nothing was queued", json.load(f)["error"])
+        with open(os.path.join(self.tmp, "release.json")) as f:
+            self.assertIn("busy", json.load(f)["error"])
         with open(path) as f:
             self.assertEqual([json.loads(line)["promptId"] for line in f], ["first"])
 

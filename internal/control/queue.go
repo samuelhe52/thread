@@ -13,6 +13,7 @@ import (
 
 // LockQueue protects the entire read-idle-submit sequence across CLI processes.
 // Claude stops the old process to resume; Codex may steer an already busy turn.
+// Release uses a zero deadline to refuse rather than wait behind a queue.
 // Close the file after acknowledgement. Unlinking it would split waiting clients
 // between two inodes. Never hold a global state lock while waiting for a turn.
 func LockQueue(ctx context.Context, agent, id string, deadline time.Time) (*os.File, error) {
@@ -39,6 +40,10 @@ func LockQueue(ctx context.Context, agent, id string, deadline time.Time) (*os.F
 			return lock, nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			break
+		}
+		if deadline.IsZero() {
+			err = fmt.Errorf("session %s is busy; wait for the other operation to finish first", id)
 			break
 		}
 		left := time.Until(deadline)

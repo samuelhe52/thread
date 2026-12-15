@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/samuelhe52/thread/internal/control"
@@ -36,24 +37,34 @@ func settingsPath(id string) (string, error) {
 	return filepath.Join(base, "thread", "omp", fmt.Sprintf("%x.json", sha256.Sum256([]byte(id)))), nil
 }
 
-func rememberLaunch(r control.Request, state sessionState) error {
-	profile := r.Profile
-	if profile == "" {
-		var ok bool
-		if profile, ok = os.LookupEnv("OMP_PROFILE"); !ok {
-			profile = os.Getenv("PI_PROFILE")
-		}
+var plainArg = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+func shellArg(s string) string {
+	if plainArg.MatchString(s) {
+		return s
 	}
-	if state.SessionFile != "" && (profile != "" || r.Env["PI_CODING_AGENT_DIR"] != "" || r.Env["HOME"] != "") {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func (w *worker) resumeCommand() string {
+	cmd := "omp"
+	if profile, _ := w.launch["profile"].(string); profile != "" {
+		cmd += " --profile " + shellArg(profile)
+	}
+	return cmd + " --resume " + shellArg(w.target.ID)
+}
+
+func rememberLaunch(r control.Request, state sessionState) error {
+	if state.SessionFile != "" && (r.Profile != "" || r.Env["PI_CODING_AGENT_DIR"] != "" || r.Env["HOME"] != "") {
 		if err := history.RememberOMPTranscript(state.SessionID, state.SessionFile); err != nil {
 			return fmt.Errorf("index OMP transcript: %w", err)
 		}
 	}
-	if profile == "" && r.Approval == "" && r.Tier == "" && r.CompactAt == 0 && len(r.Tools) == 0 &&
+	if r.Profile == "" && r.Approval == "" && r.Tier == "" && r.CompactAt == 0 && len(r.Tools) == 0 &&
 		len(r.AddDirs) == 0 && len(r.Config) == 0 && len(r.Env) == 0 && r.AppendSystemPrompt == "" {
 		return nil
 	}
-	s := resumeSettings{ID: state.SessionID, Profile: profile, Approval: r.Approval, Tier: r.Tier,
+	s := resumeSettings{ID: state.SessionID, Profile: r.Profile, Approval: r.Approval, Tier: r.Tier,
 		Tools: r.Tools, AddDirs: r.AddDirs, CompactAt: r.CompactAt}
 	if warming, _ := r.Config["providers.cacheWarming"].(string); len(r.Config) == 1 {
 		switch warming {

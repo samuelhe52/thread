@@ -112,6 +112,11 @@ func (s *session) readJob() {
 
 func (s *session) ref() string { return cmp.Or(s.Short, s.ID) }
 
+// A background job can still be working or blocked between processes.
+func (s *session) pendingJob() bool {
+	return s.Kind == "background" && (s.State == "working" || s.State == "blocked")
+}
+
 func (s *session) activity() string {
 	switch {
 	case s.PID == 0:
@@ -231,7 +236,7 @@ func (s *session) stop(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if current.PID == 0 {
+		if current.PID == 0 && !current.pendingJob() {
 			return nil
 		}
 		if err := pause(ctx, 500*time.Millisecond); err != nil {

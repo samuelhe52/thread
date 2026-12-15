@@ -10,6 +10,8 @@ Launch settings, including model, effort, tier and permissions, stay fixed. Pref
 
 Pass `--level` only when asked. A timed-out review continues; collect it with `wait`, then `result`. The session is stopped after a completed review so it doesn't act on the findings.
 
-## Stop and archive
+## Stop and release
 
-`stop` keeps the session resumable; `--kill-processes` also ends its child processes. `archive` prevents attaching, so don't archive sessions the user wants to attach to. The transcript still works with `claude --resume ID`.
+`stop` keeps the session resumable; `--kill-processes` also ends its child processes. `release` removes a finished session from `claude agents` and ends its leftover processes. The conversation still opens with `claude --resume ID`.
+
+Release only sessions you started and no longer need. Claude may delete the session's worktree, and the user can no longer attach. To hand over a session, give the user its `claude attach` command instead. If Claude refuses because of unsaved work, report that. Don't force the removal.

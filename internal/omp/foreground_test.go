@@ -237,7 +237,10 @@ func TestForegroundLifecycle(t *testing.T) {
 	if got := call("status"); got["extensionStatus"] != "current" || got["extensionVersion"] != extensionVersion {
 		t.Fatal(got)
 	}
-	for _, req := range []control.Request{{Command: "archive"}, {Command: "stop", KillProcesses: true}, {Command: "queue", Model: "custom"}, {Command: "steer", Message: "idle"}, {Command: "queue", Message: "reject"}} {
+	if _, err := Run(ctx, control.Request{ID: id, Command: "release"}); err == nil || !strings.Contains(err.Error(), "already own") {
+		t.Fatalf("foreground release: %v", err)
+	}
+	for _, req := range []control.Request{{Command: "stop", KillProcesses: true}, {Command: "queue", Model: "custom"}, {Command: "steer", Message: "idle"}, {Command: "queue", Message: "reject"}} {
 		req.ID = id
 		if _, err := Run(ctx, req); err == nil {
 			t.Errorf("accepted %+v", req)

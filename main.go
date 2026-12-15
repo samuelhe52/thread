@@ -43,7 +43,7 @@ Control (Claude, Codex, OMP):
   status ID          Inspect runtime state and recent items
   result ID          Latest assistant reply, not proof of completion
   stop ID            Interrupt work
-  archive ID         Archive or close the worker; may end processes
+  release ID         Close an idle OMP or Claude worker and print how to resume
   models --agent A   Supported models and inference settings
   roles              Configured launch presets
   omp install        Enable foreground OMP control [--profile NAME]
@@ -92,7 +92,7 @@ func run(ctx context.Context, args []string) int {
 		}
 	case "read", "meta", "grep", "changes", "find", "list", "live", "usage":
 		err = historyCmd(ctx, cmd, args)
-	case "start", "review", "models", "roles", "steer", "queue", "wait", "watch", "status", "result", "stop", "archive":
+	case "start", "review", "models", "roles", "steer", "queue", "wait", "watch", "status", "result", "stop", "release":
 		controlCmd = true
 		data, err = controlCmdRun(ctx, cmd, args)
 	default:

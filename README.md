@@ -75,7 +75,7 @@ thread watch ID --seconds 15
 thread steer ID 'Focus on the failing check'
 thread queue ID 'Now run the regression tests'
 thread stop ID
-thread archive ID
+thread release ID              # close an idle worker, keep its conversation
 thread review --agent codex --base main
 thread review --agent omp --commit HEAD
 thread models --agent claude
@@ -86,7 +86,7 @@ Control commands return JSON. `finished` means the work settled, not that it suc
 
 `start`, `queue` and `steer` accept `-` for a message on stdin. `queue` waits for previous work before submitting; `steer` redirects active work. Use `thread COMMAND --help` for options.
 
-**Permissions:** by default, Claude launches with `bypassPermissions` and Codex with `danger-full-access` and approvals `never`. Choose restrictions explicitly for untrusted work. `stop --kill-processes` and `archive` can terminate processes. Remote jobs may survive.
+**Permissions:** by default, Claude launches with `bypassPermissions` and Codex with `danger-full-access` and approvals `never`. Choose restrictions explicitly for untrusted work. `stop --kill-processes` and `release` can terminate processes. Remote jobs may survive.
 
 | Harness | Differences |
 |---|---|
@@ -96,9 +96,9 @@ Control commands return JSON. `finished` means the work settled, not that it suc
 
 ### OMP sessions
 
-`thread review --agent omp` reviews staged and unstaged changes. Use `--base BRANCH` for a merge-base comparison, `--commit REV` for one commit, or `--instructions TEXT` for OMP's custom review. No foreground extension is needed. The JSON includes `target` and, on success, `review`. If the wait expires, run `thread wait ID` to collect the review. Archive the worker when finished.
+`thread review --agent omp` reviews staged and unstaged changes. Use `--base BRANCH` for a merge-base comparison, `--commit REV` for one commit, or `--instructions TEXT` for OMP's custom review. No foreground extension is needed. The JSON includes `target` and, on success, `review`. If the wait expires, run `thread wait ID` to collect the review. Release the worker when finished.
 
-`thread queue ID MESSAGE` continues a managed worker or connected terminal, or resumes a saved, inactive main session as a managed worker in its recorded directory. `archive` closes a managed worker without deleting its history. Archive it before reopening the conversation with `omp --resume ID`.
+`thread queue ID MESSAGE` continues a managed worker or connected terminal, or resumes a saved, inactive main session as a managed worker in its recorded directory. To continue in your own terminal, run `thread release ID`, then the `resume` command it returns. Release refuses while work is active, so `wait` or `stop` first.
 
 A resumed session keeps its saved model and, if `thread` launched it, its profile and restrictions. Otherwise it uses current OMP permission defaults. Sessions launched with `--env`, `--append-system-prompt` or `-c` settings other than `providers.cacheWarming` can't be resumed automatically, because `thread` doesn't save those values.
 

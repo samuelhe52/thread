@@ -31,6 +31,8 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 	var queueDeadline time.Time
 	if r.Command == "queue" {
 		queueDeadline = time.Now().Add(r.Previous)
+	}
+	if r.Command == "queue" || r.Command == "release" {
 		lock, err := control.LockQueue(ctx, "claude", r.ID, queueDeadline)
 		if err != nil {
 			return nil, err
@@ -42,7 +44,7 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 		return nil, err
 	}
 	tr := &transcript{id: s.ID}
-	if r.Command != "archive" {
+	if r.Command != "release" {
 		if err := tr.read(); err != nil {
 			return nil, err
 		}
@@ -68,7 +70,7 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 		out, err = watch(ctx, r, s, tr, deadline)
 	case "queue", "steer":
 		out, err = resume(ctx, r, s, tr, queueDeadline)
-	case "stop", "archive":
+	case "stop", "release":
 		out, err = stop(ctx, r, s, tr)
 	default:
 		return nil, fmt.Errorf("unsupported Claude operation %q", r.Command)
@@ -243,12 +245,18 @@ func descendants(ctx context.Context, pid int) (map[int]string, error) {
 }
 
 func stop(ctx context.Context, r control.Request, s session, tr *transcript) (control.Result, error) {
-	archive := r.Command == "archive"
-	if archive && s.Kind == "transcript" {
-		return nil, fmt.Errorf("%s is not a background session; nothing to archive", s.ID)
+	release := r.Command == "release"
+	if release {
+		if s.Kind != "background" {
+			return nil, fmt.Errorf("%s is not a Claude background session; nothing to release", s.ID)
+		}
+		state := s.activity()
+		if working(state) || state == "blocked" || s.pendingJob() {
+			return nil, fmt.Errorf("Claude session is still working or blocked; use `wait` or `stop` first")
+		}
 	}
 	var children map[int]string
-	if archive || r.KillProcesses {
+	if release || r.KillProcesses {
 		var err error
 		children, err = descendants(ctx, s.PID)
 		if err != nil {
@@ -256,15 +264,17 @@ func stop(ctx context.Context, r control.Request, s session, tr *transcript) (co
 		}
 	}
 	var active string
-	if archive {
+	stopped := false
+	if release {
 		if _, err := runCLI(ctx, "", "rm", s.ref()); err != nil {
 			return nil, err
 		}
-	} else if s.PID != 0 {
+	} else if s.PID != 0 || s.pendingJob() {
 		active = tr.activeID()
 		if err := s.stop(ctx); err != nil {
 			return nil, err
 		}
+		stopped = true
 	}
 	killed := 0
 	if len(children) != 0 {
@@ -279,10 +289,11 @@ func stop(ctx context.Context, r control.Request, s session, tr *transcript) (co
 			}
 		}
 	}
-	if archive {
-		return control.Result{"archived": true, "note": "removed from `claude agents`; the transcript is kept: `claude --resume " + s.ID + "`"}, nil
+	resume := "claude --resume " + s.ID
+	if release {
+		return control.Result{"released": true, "resume": resume, "note": "Claude may have deleted the session's worktree."}, nil
 	}
-	out := control.Result{"interrupted": active != "", "turnId": nullable(active), "stopped": s.PID != 0, "resume": "claude --resume " + s.ID}
+	out := control.Result{"interrupted": active != "", "turnId": nullable(active), "stopped": stopped, "resume": resume}
 	if r.KillProcesses {
 		out["processesKilled"] = killed
 	} else {

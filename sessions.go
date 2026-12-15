@@ -111,7 +111,7 @@ func controlCmdRun(ctx context.Context, cmd string, args []string) (any, error) 
 	var anyDone, all, dry bool
 	var seconds float64
 	previous := 3600.0
-	usage := map[string]string{"start": "PROMPT", "review": "", "models": "--agent AGENT", "roles": "", "queue": "ID MESSAGE", "steer": "ID MESSAGE", "wait": "ID [ID ...]", "watch": "ID", "status": "ID", "result": "ID", "archive": "ID", "stop": "ID"}
+	usage := map[string]string{"start": "PROMPT", "review": "", "models": "--agent AGENT", "roles": "", "queue": "ID MESSAGE", "steer": "ID MESSAGE", "wait": "ID [ID ...]", "watch": "ID", "status": "ID", "result": "ID", "release": "ID", "stop": "ID"}
 	f := flags(cmd, usage[cmd]+" [options]")
 	if cmd != "roles" {
 		f.StringVar(&r.Agent, "agent", "", "claude, codex or omp")

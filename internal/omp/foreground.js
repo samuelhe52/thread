@@ -167,7 +167,7 @@ function serve(pi, ctx) {
                     return { result: { ...snapshot(), interrupted } };
                 }
                 // fall through
-            case "archive": throw new Error("Cannot close a user-owned OMP terminal; use stop to interrupt");
+            case "release": throw new Error("You already own this OMP session in your terminal; use stop to interrupt");
             default: throw new Error("Unsupported foreground operation");
         }
     }

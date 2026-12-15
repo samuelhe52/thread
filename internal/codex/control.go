@@ -53,7 +53,9 @@ func run(ctx context.Context, r control.Request) (control.Result, error) {
 		if err != nil {
 			return nil, err
 		}
-	case "start", "review", "steer", "stop", "archive", "result", "models":
+	case "release":
+		return nil, errors.New("nothing to release: the shared Codex server hosts this thread")
+	case "start", "review", "steer", "stop", "result", "models":
 	default:
 		return nil, fmt.Errorf("unknown Codex command %q", r.Command)
 	}
@@ -81,11 +83,6 @@ func run(ctx context.Context, r control.Request) (control.Result, error) {
 		return c.wait(r, saved)
 	case "stop":
 		return c.stop(r)
-	case "archive":
-		if err := c.call("thread/archive", object{"threadId": r.ID}, nil); err != nil {
-			return nil, err
-		}
-		return object{"threadId": r.ID, "archived": true}, nil
 	default:
 		return c.models()
 	}
