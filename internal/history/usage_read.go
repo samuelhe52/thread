@@ -58,8 +58,8 @@ func usageObject(values ...any) map[string]any {
 }
 
 func (t *usageTokens) finish() {
-	if t.input < 0 && t.uncached >= 0 {
-		t.input = t.uncached + max(t.cached, 0) + max(t.write, 0)
+	if t.input < 0 && t.uncached >= 0 && t.cached >= 0 && t.write >= 0 {
+		t.input = t.uncached + t.cached + t.write
 	}
 	if t.total < 0 && t.input >= 0 && t.output >= 0 {
 		t.total = t.input + t.output
@@ -82,8 +82,8 @@ func usageBuckets(agent string, u map[string]any) usageTokens {
 		t.write = usageValue(u["cache_creation_input_tokens"])
 		if ttl := object(u["cache_creation"]); t.write < 0 && ttl != nil {
 			short, long := usageValue(ttl["ephemeral_5m_input_tokens"]), usageValue(ttl["ephemeral_1h_input_tokens"])
-			if short >= 0 || long >= 0 {
-				t.write = max(short, 0) + max(long, 0)
+			if short >= 0 && long >= 0 {
+				t.write = short + long
 			}
 		}
 		t.output = usageValue(u["output_tokens"])

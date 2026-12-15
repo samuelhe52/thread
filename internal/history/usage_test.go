@@ -53,6 +53,20 @@ func TestUsageClaudeStreamingAndModelChanges(t *testing.T) {
 	}
 }
 
+func TestUsageIncompleteCacheCounters(t *testing.T) {
+	e := usageFixture(t, "claude", "partial", `
+{"type":"assistant","message":{"usage":{"input_tokens":5,"output_tokens":2}}}
+{"type":"assistant","message":{"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_1h_input_tokens":4}}}}
+{"type":"assistant","message":{"usage":{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":0,"total_tokens":70}}}
+{"type":"assistant","message":{"usage":{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}
+`)
+	omp := usageFixture(t, "omp", "partial", `{"type":"message","message":{"role":"assistant","usage":{"input":5,"output":2,"cacheRead":0}}}`)
+	s := usageJSON(t, []*Entry{e, omp}, time.Time{}, "").Total
+	if s.Reports["input"] != 1 || s.Tokens["input"] != 5 || s.Reports["total"] != 2 || s.Tokens["total"] != 77 || s.Tokens["uncached"] != 25 || s.Tokens["output"] != 10 {
+		t.Fatalf("incomplete cache records counted as complete: %+v", s)
+	}
+}
+
 func TestUsageCodexQuotaRefreshAndCumulativeDelta(t *testing.T) {
 	// Feed active rows directly, avoiding any access to a runtime or state DB.
 	e := usageFixture(t, "codex", "refresh", `
