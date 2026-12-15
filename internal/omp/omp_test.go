@@ -59,6 +59,19 @@ func TestWaitIncludesBackgroundWake(t *testing.T) {
 	}
 }
 
+func TestReviewNeedsAssistantOutput(t *testing.T) {
+	m := monitor{next: newTurn(1)}
+	turn := m.begin()
+	turn.review = &reviewMenu{}
+	m.observe(frame{Type: "agent_start"})
+	m.observe(frame{Type: "command_output", Text: "local command"})
+	m.observe(frame{Type: "session_settled"})
+	out, err := m.query(t.Context(), control.Request{Command: "wait"})
+	if err != nil || out["turnStatus"] != "failed" || out["error"] == nil || out["review"] != nil {
+		t.Fatalf("reported a review without an assistant reply: %v, %v", out, err)
+	}
+}
+
 func TestLatestResultAcrossFollowup(t *testing.T) {
 	m := monitor{next: newTurn(1)}
 	m.begin()

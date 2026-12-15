@@ -49,7 +49,9 @@ type sessionState struct {
 
 type frame struct {
 	Type, ID, Status, ToolName, Intent, Title, Text, Level, ThinkingLevel string
-	Source                                                               string
+	Source, Method, NotifyType, ExtensionPath                             string
+	Options                                                               []string
+	Approval                                                              bool
 	Data, Error, Message, Args                                            json.RawMessage
 	Success, AgentInvoked, SessionSettled, IsError                        bool
 	SupportedProtocolVersions                                             []int
@@ -153,7 +155,7 @@ type rpc struct {
 	seq     uint64
 }
 
-func openRPC(ctx context.Context, r control.Request, observe func(frame)) (*rpc, error) {
+func openRPC(ctx context.Context, r control.Request, m *monitor) (*rpc, error) {
 	dir, err := os.MkdirTemp("", "thread-omp-")
 	if err != nil {
 		return nil, err
@@ -185,7 +187,7 @@ func openRPC(ctx context.Context, r control.Request, observe func(frame)) (*rpc,
 	p := &rpc{cmd: cmd, in: in.(*os.File), out: out, dir: dir, done: make(chan struct{}), ready: make(chan frame, 1), pending: make(map[string]chan frame)}
 	pinned := r.Command == "queue"
 	go func() {
-		err := p.read(observe, pinned)
+		err := p.read(m, pinned)
 		if !errors.Is(err, io.EOF) {
 			p.kill()
 		}
@@ -215,7 +217,7 @@ func openRPC(ctx context.Context, r control.Request, observe func(frame)) (*rpc,
 	return p, nil
 }
 
-func (p *rpc) read(observe func(frame), pinned bool) error {
+func (p *rpc) read(m *monitor, pinned bool) error {
 	s := bufio.NewScanner(p.out)
 	s.Buffer(nil, 1<<20+1)
 	for {
@@ -242,22 +244,37 @@ func (p *rpc) read(observe func(frame), pinned bool) error {
 			p.mu.Unlock()
 			// Deliver prompt acknowledgements to the monitor even if the
 			// waiting client is cancelled at the same time as this response.
-			if observe != nil && strings.HasPrefix(f.ID, "turn-") {
-				observe(f)
+			if m != nil && strings.HasPrefix(f.ID, "turn-") {
+				m.observe(f)
 			}
 			if ch != nil {
 				ch <- f
 			}
 		case "extension_ui_request":
-			// Never implicitly authorize an interactive operation.
-			if f.ID != "" {
-				if err := p.send(control.Result{"type": "extension_ui_response", "id": f.ID, "cancelled": true}); err != nil {
+			if f.ID == "" {
+				continue
+			}
+			var value string
+			if m != nil {
+				value = m.reviewInput(f)
+			}
+			// Notifications and widget updates can arrive even during
+			// disposal, after stdin has closed. Only dialogs need replies.
+			switch f.Method {
+			case "select", "editor", "input", "confirm", "ask", "form":
+				reply := control.Result{"type": "extension_ui_response", "id": f.ID}
+				if value == "" {
+					reply["cancelled"] = true
+				} else {
+					reply["value"] = value
+				}
+				if err := p.send(reply); err != nil {
 					return err
 				}
 			}
 		default:
-			if observe != nil {
-				observe(f)
+			if m != nil {
+				m.observe(f)
 			}
 		}
 	}

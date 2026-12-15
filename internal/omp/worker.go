@@ -61,12 +61,22 @@ func (w *worker) initialize(ctx context.Context, r control.Request) error {
 }
 
 func (w *worker) prompt(ctx context.Context, r control.Request) (control.Result, error) {
+	var menu *reviewMenu
+	if r.Command == "review" {
+		var err error
+		menu, err = w.rpc.prepareReview(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		r.Message = "/review"
+	}
 	w.mu.Lock()
 	if w.current.active() {
 		w.mu.Unlock()
 		return nil, errors.New("OMP session became busy; nothing was queued")
 	}
 	t := w.begin()
+	t.review = menu
 	w.mu.Unlock()
 	err := w.rpc.call(ctx, "prompt", control.Result{"id": t.id, "message": r.Message}, nil)
 	w.mu.Lock()
@@ -80,6 +90,14 @@ func (w *worker) prompt(ctx context.Context, r control.Request) (control.Result,
 			w.finish("failed")
 		}
 		return nil, err
+	}
+	if menu != nil {
+		if menu.err != nil {
+			return nil, menu.err
+		}
+		if menu.mode != "" || menu.detail.title != "" {
+			return nil, errors.New("OMP /review did not present the expected target dialogs")
+		}
 	}
 	out := w.snapshot(t)
 	if r.Command == "queue" {
@@ -239,16 +257,16 @@ func Serve(args []string) error {
 	w := &worker{monitor: monitor{next: newTurn(1)}, mutate: make(chan struct{}, 1)}
 	launch := r
 	switch r.Command {
-	case "start":
+	case "start", "review":
 	case "queue":
 		launch, w.saved, err = resumeLaunch(r)
 		if err != nil {
 			return reply(boot, response{}, err)
 		}
 	default:
-		return reply(boot, response{}, errors.New("expected OMP start or queue request"))
+		return reply(boot, response{}, errors.New("expected OMP start, review or queue request"))
 	}
-	w.rpc, err = openRPC(startup, launch, w.observe)
+	w.rpc, err = openRPC(startup, launch, &w.monitor)
 	if err != nil {
 		return reply(boot, response{}, err)
 	}

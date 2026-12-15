@@ -24,4 +24,4 @@ On 2026-12-15 a runner tested `5c54c0b` with OMP 19.5.1 and `openai-codex/gpt-6.
 
 ## Resolved
 
-- [002](002-extension-upgrades.md) adds version checks and corrects the review error. OMP has `/review`. Integration with `thread review` remains unbuilt.
+- [002](002-extension-upgrades.md) adds version checks and corrects the review error. OMP has `/review`. Integration with `thread review` shipped in [006](../006-omp-review/000-plan.md).

@@ -95,7 +95,10 @@ func launchCommand(r control.Request, dir string) (*exec.Cmd, error) {
 	if err := os.WriteFile(config, data, 0600); err != nil {
 		return nil, err
 	}
-	args := []string{"--mode", "rpc", "--no-ui", "--config", config}
+	args := []string{"--mode", "rpc", "--config", config}
+	if r.Command != "review" {
+		args = append(args, "--no-ui")
+	}
 	if r.Command == "models" {
 		args = append(args, "--no-session")
 	}

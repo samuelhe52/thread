@@ -27,6 +27,7 @@ type turn struct {
 	number, tools, failed     int
 	done                      chan struct{}
 	invoked                   bool
+	review                    *reviewMenu
 	end                       int
 }
 
@@ -62,6 +63,9 @@ func (m *monitor) finish(status string) {
 	t := m.current
 	if !t.active() {
 		return
+	}
+	if t.review != nil && status == "completed" && (!t.invoked || t.text == "") {
+		status, t.failure = "failed", "OMP /review ended without a review"
 	}
 	t.status, t.end = status, m.count
 	m.target.Status = "idle"
@@ -160,8 +164,13 @@ func (m *monitor) observe(f frame) {
 		default:
 			t.failure = ""
 		}
+	case "extension_error":
+		if t.review != nil && !t.invoked && f.ExtensionPath == "custom-command:review" {
+			t.review.err = fmt.Errorf("OMP /review: %s", f.failure())
+		}
+		return
 	case "command_output":
-		if f.Text != "" {
+		if t.review == nil && f.Text != "" {
 			t.text, e.Text = f.Text, f.Text
 			m.latestReply = t
 		}
@@ -319,6 +328,12 @@ func (m *monitor) query(ctx context.Context, r control.Request) (control.Result,
 		if t != nil {
 			if t.text != "" {
 				out["text"] = t.text
+			}
+			if t.review != nil {
+				out["target"] = t.review.target
+				if t.status == "completed" {
+					out["review"] = t.text
+				}
 			}
 			out["commands"], out["failedCount"] = t.tools, t.failed
 		}

@@ -279,6 +279,15 @@ func start(ctx context.Context, r control.Request) (control.Result, error) {
 		if err != nil {
 			return v.Result, err
 		}
+		if r.Command == "review" {
+			if result["turnId"] != v.Result["turnId"] {
+				return v.Result, errors.New("OMP moved to another turn before wait; inspect the review with thread read")
+			}
+			delete(result, "text")
+			if result["finished"] == false {
+				result["next"] = "thread wait " + id
+			}
+		}
 		return result, nil
 	}
 	return v.Result, nil
@@ -289,7 +298,7 @@ func Run(ctx context.Context, r control.Request) (control.Result, error) {
 	switch r.Command {
 	case "models":
 		return models(ctx, r)
-	case "start":
+	case "start", "review":
 		return start(ctx, r)
 	case "queue":
 		deadline := time.Now().Add(r.Previous)

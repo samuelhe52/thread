@@ -649,7 +649,7 @@ def restore():
 if sys.argv[1:3] == ["session", "lease"]:
     emit(**lease(sys.argv[3:]))
     sys.exit()
-if case in ("managed", "started") and not os.path.getsize(log):
+if case.startswith("review") or case in ("managed", "started") and not os.path.getsize(log):
     restore()
 emit(type="ready")
 for line in sys.stdin:
@@ -673,13 +673,63 @@ for line in sys.stdin:
             response["data"] = dict(cancelled=case == "cancelled")
     elif cmd == "get_state":
         response["data"] = state
+    elif cmd == "get_available_commands":
+        description = "Overridden" if case == "review-shadowed" else "Launch interactive code review"
+        response["data"] = dict(commands=[dict(name="review", source="custom", description=description)])
+    elif cmd == "prompt" and case.startswith("review"):
+        assert "--no-ui" not in sys.argv
+        def dialog(title, options=None, approval=False):
+            emit(type="extension_ui_request", id="choice", method="select" if options else "editor",
+                 title=title, options=options, approval=approval)
+            reply = json.loads(next(sys.stdin))
+            assert reply["type"] == "extension_ui_response" and reply["id"] == "choice"
+            return None if reply.get("cancelled") else reply["value"]
+        modes = ["3. Review a specific commit", "1. Review against a base branch (PR Style)",
+                 "5. Custom review instructions", "2. Review uncommitted changes"]
+        assert dialog("Review Mode", modes, approval=True) is None
+        if case == "review-changed":
+            assert dialog("Review Mode", ["Unknown mode"]) is None
+            emit(**response)
+            continue
+        mode = dialog("Review Mode", modes)
+        if req["message"] != "/review":
+            assert mode is None
+        else:
+            assert case != "review-shadowed" and mode in modes
+            detail = None
+            if mode.startswith("1."):
+                detail = dialog("Select base branch to compare against", ["main"])
+            elif mode.startswith("3."):
+                detail = dialog("Select commit to review", ["1234567 other"])
+            elif mode.startswith("5."):
+                detail = dialog("Enter custom review instructions")
+            if case == "review-error":
+                emit(type="extension_error", extensionPath="custom-command:review", error="diff failed")
+                emit(**response)
+                continue
+            if case == "review-empty" or not (mode.startswith("2.") or detail):
+                if case == "review-empty":
+                    emit(type="extension_ui_request", id="info", method="notify",
+                         notifyType="warning", message="No uncommitted changes found")
+                emit(**response)
+                emit(type="prompt_result", id=req["id"], agentInvoked=False, status="completed", sessionSettled=True)
+                continue
+            record("review", req["message"], mode, detail)
+        if case != "review-wake":
+            emit(**response)
+            emit(type="agent_start")
+            text = "Findings" if mode else "Follow-up"
+            emit(type="message_end", message=dict(role="assistant", content=[dict(type="text", text=text)]))
+            emit(type="agent_end")
+            emit(type="session_settled")
+            continue
     elif cmd == "set_model":
         state["model"] = dict(provider=req["provider"], id=req["modelId"])
     elif cmd == "set_thinking_level":
         state["thinkingLevel"] = req["level"]
     elif cmd in ("prompt", "steer", "follow_up", "abort_and_prompt", "resume"):
         record(cmd, req.get("message"), state["sessionId"], os.getcwd(), state["model"], state["thinkingLevel"])
-        if case not in ("idle", "managed", "started", "moved-on-write"):
+        if case not in ("idle", "managed", "started", "moved-on-write", "review-wake"):
             # Record an unsafe submission, but never leave a detached worker on the wrong ID.
             response.update(success=False, error="unexpected submission")
             emit(**response)
@@ -704,6 +754,8 @@ for line in sys.stdin:
         emit(type="agent_end", yielded=True)
         state["isSettled"] = True
         emit(type="session_settled")
+if case.startswith("review"):
+    emit(type="extension_ui_request", id="widget", method="setWidget")
 ''')
         os.chmod(exe, 0o700)
         return cwd
@@ -749,11 +801,67 @@ for line in sys.stdin:
         self.assertIn("Restart", info["note"])
         self.assertFalse(os.path.exists(path))
 
-    def test_omp_review_points_to_native_command(self):
-        code, out, _ = self.run_cli("review", "--agent", "omp")
-        self.assertEqual(code, 1)
-        self.assertIn("thread review does not support OMP", json.loads(out)["error"])
-        self.assertIn("/review", json.loads(out)["error"])
+    def test_omp_review_targets_and_followup(self):
+        cwd = self.saved_omp("review")
+        subprocess.run(["git", "init", "-q", cwd], check=True)
+        git = ["git", "-C", cwd, "-c", "user.name=Test", "-c", "user.email=test@example.org"]
+        subprocess.run([*git, "commit", "-qm", "initial", "--allow-empty"], check=True)
+        sha = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        custom = "#42 is context only\nCheck parsing"
+        for args, target, mode, detail in [
+            ([], {"type": "uncommittedChanges"}, "2. Review uncommitted changes", None),
+            (["--base", "main"], {"type": "baseBranch", "branch": "main"},
+             "1. Review against a base branch (PR Style)", "main"),
+            (["--commit", "HEAD"], {"type": "commit", "sha": sha}, "3. Review a specific commit", sha),
+            (["--instructions", custom], {"type": "custom", "instructions": custom},
+             "5. Custom review instructions", custom),
+        ]:
+            with self.subTest(args=args):
+                write_jsonl(self.omp_log, [])
+                try:
+                    out = self.omp_control("review", "--cwd", cwd, "--wait", "2", *args)
+                    self.assertEqual((out["target"], out["review"], out["finished"]), (target, "Findings", True))
+                    self.assertEqual(self.omp_events(), [["review", "/review", mode, detail]])
+                    self.assertEqual(self.omp_control("result", OMP_ID)["review"], "Findings")
+                    self.omp_control("queue", OMP_ID, "next")
+                    followup = self.omp_control("wait", OMP_ID, "--seconds", "2")
+                    self.assertEqual(followup["text"], "Follow-up")
+                    self.assertNotIn("review", followup)
+                    self.assertNotIn("target", followup)
+                finally:
+                    self.omp_control("archive", OMP_ID)
+
+    def test_omp_review_timeout_and_wake(self):
+        cwd = self.saved_omp("review-wake")
+        try:
+            out = self.omp_control("review", "--cwd", cwd, "--wait", "0.02")
+            self.assertFalse(out["finished"])
+            self.assertNotIn("review", out)
+            self.assertEqual(out["next"], "thread wait " + OMP_ID)
+            self.omp_control("steer", OMP_ID, "finish")
+            done = self.omp_control("wait", OMP_ID, "--seconds", "2")
+            self.assertEqual((done["turnId"], done["review"]), (out["turnId"], "Finished after wake"))
+        finally:
+            self.omp_control("archive", OMP_ID)
+
+    def test_omp_review_rejects_unavailable_targets(self):
+        for case, args, reason in [
+            ("review-shadowed", [], "native /review"),
+            ("review-empty", [], "No uncommitted changes"),
+            ("review-error", [], "diff failed"),
+            ("review-changed", [], "did not offer"),
+            ("review", ["--base", "absent"], "base branch"),
+            ("review", ["--instructions", " "], "empty"),
+            ("review", ["--level", "high"], "--level"),
+        ]:
+            with self.subTest(case=case, args=args):
+                cwd = self.saved_omp(case)
+                code, out, _ = self.run_cli("review", "--agent", "omp", "--cwd", cwd, "--wait", "1", *args)
+                self.assertEqual(code, 1, out)
+                self.assertIn(reason, json.loads(out)["error"])
+                self.assertEqual(self.omp_events(), [])
+        dry = self.omp_control("review", "--dry-run", "--base", "main")
+        self.assertEqual((dry["command"], dry["base"]), ("review", "main"))
 
     def test_omp_queue_resumes_idle_prefix_and_waits_for_settlement(self):
         cwd = self.saved_omp()

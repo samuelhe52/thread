@@ -34,7 +34,7 @@ Read and discover (Claude, Codex, OMP, Antigravity):
 
 Control (Claude, Codex, OMP):
   start PROMPT       Launch with --agent or --role; '-' reads stdin
-  review             Built-in Claude or Codex code review
+  review             Native Claude, Codex or OMP code review
   steer ID MESSAGE   Redirect active work (interrupts on Claude)
   queue ID MESSAGE   Start another turn after the current one settles
   wait ID...         Await one or more sessions (--any or --all)

@@ -219,7 +219,11 @@ func controlCmdRun(ctx context.Context, cmd string, args []string) (any, error) 
 			return nil, err
 		}
 		if cmd == "review" && r.Agent == "omp" {
-			return nil, errors.New("thread review does not support OMP. Run /review in an OMP terminal")
+			for flag, value := range map[string]string{"base": r.Base, "commit": r.Commit, "instructions": r.Instructions} {
+				if f.Changed(flag) && strings.TrimSpace(value) == "" {
+					return nil, fmt.Errorf("--%s cannot be empty", flag)
+				}
+			}
 		}
 		if dry {
 			return resolved(r), nil
