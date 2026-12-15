@@ -1,5 +1,7 @@
 # 005 — Link the agent skill to the checkout
 
+Superseded by [002](002-external-installer.md), which removed everything described here.
+
 ## Outcome
 
 `068442d` added local skill management. The installer records the absolute path to the checkout's `skills` directory in `$XDG_CONFIG_HOME/thread/skills-dir` (default `~/.config/thread/skills-dir`). `skillSource` prefers `THREAD_SKILLS_DIR` and falls back to the compiler's source path for development builds without a record. The executable carries no skill content.

@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Implemented ([action](001-action.md)) |
+| **Status** | Superseded by [002](002-external-installer.md) |
 | **Anchor date** | 2026-12-16 |
 | **Related** | [Unified control](../003-unified-control/000-plan.md) |
 
@@ -21,3 +21,7 @@ A moved checkout leaves dangling links. Reinstall from its new location and repa
 ## Validation
 
 Use isolated homes and repositories. Exercise a binary outside the checkout, repeat installs, stale and broken links, real files, shared directories, project boundaries, and upgrades without new targets.
+
+## Amendments
+
+- Updated 2026-12-16: Remove skill management from `thread` — see [002-external-installer.md](002-external-installer.md)

@@ -12,13 +12,21 @@ It's a single executable. Reading and searching work offline, with no agent runn
 
 You need macOS or Linux, Go 1.26 or newer, and at least one supported agent installed and signed in.
 
+Install the CLI:
+
 ```sh
 git clone https://github.com/samuelhe52/thread.git
 cd thread
-./install.sh --skills
+./install.sh
 ```
 
-This installs `thread` in `~/.local/bin` and links the [agent skill](skills/thread/SKILL.md) into the agent directories it finds, replacing any existing link named `thread`. Leave out `--skills` to install only the CLI. Keep the checkout, because the skill links point to it. To update, pull and run `./install.sh` again.
+This builds `thread` and puts it in `~/.local/bin`. You can delete the checkout afterwards.
+
+Then install the [skill](skills/thread/SKILL.md) that teaches your agents to use it (needs Node.js, or [install it by hand](docs/guide.md#agent-skill)):
+
+```sh
+npx skills add samuelhe52/thread -g
+```
 
 Try it:
 
@@ -67,7 +75,7 @@ thread review --agent claude --base main    # native code review
 
 ## Documentation
 
-- [Guide](docs/guide.md): reading options, permissions, launch presets, skill links and session locations
+- [Guide](docs/guide.md): reading options, permissions, launch presets, skill installation and session locations
 - [How control works](docs/control.md): how each agent is controlled, and the limits
 - [Read benchmarks](BENCHMARKS.md): what `read` keeps and what it costs in tokens
 - [Design records](docs-ai/README.md): why `thread` works this way

@@ -87,19 +87,27 @@ Don't put secrets in roles or command lines, because agents may save them.
 
 ## Agent skill
 
-The [skill](../skills/thread/SKILL.md) teaches agents when and how to use `thread`. It's installed as a link to your checkout, so pulling updates it too.
+The [skill](../skills/thread/SKILL.md) teaches agents when and how to use `thread`. Manage it with the [`skills` CLI](https://github.com/vercel-labs/skills):
 
 ```sh
-thread skills list                        # where it's linked
-thread skills install                     # link into every detected agent
-thread skills install --target claude     # targets: claude, codex, agents, omp, agy
-thread skills install --scope project     # link into the current repository
-thread skills uninstall --target omp
+npx skills add samuelhe52/thread -g    # install for your account
+npx skills update thread -g
+npx skills remove thread -g
 ```
 
-`install` replaces existing links named `thread`, and `uninstall` removes them even if you made them by hand. Neither touches real files or directories. Restart the agent after either one.
+OMP isn't in that tool's agent list, but it reads the shared `~/.agents/skills` directory. Choose Codex or another agent marked as universal to install there.
 
-Project links contain paths from your machine, so check `git status` before committing. If you move the checkout, run `./install.sh --skills` again and reinstall any project links.
+To install by hand, copy the whole `skills/thread` directory, including `references`:
+
+| Agent | Copy to |
+|---|---|
+| Claude Code | `~/.claude/skills/thread` |
+| Codex, OMP | `~/.agents/skills/thread` |
+| Antigravity CLI | `~/.gemini/config/skills/thread` |
+
+Restart your agents after installing or updating. Update the CLI and skill together, because the skill may describe commands an older `thread` doesn't have.
+
+If you're working on `thread` itself, link those paths to `skills/thread` in your checkout instead of copying, so your edits take effect without reinstalling.
 
 ## Where sessions are read from
 

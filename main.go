@@ -31,7 +31,6 @@ Read and discover (Claude, Codex, OMP, Antigravity):
   live               Query open sessions without starting runtimes
   list               List recent sessions, newest first
   usage [REF...]     Recorded tokens, calls, context and quota readings
-  skills             List, install, uninstall or locate the thread skill
 
 Control (Claude, Codex, OMP):
   start PROMPT       Launch with --agent or --role; '-' reads stdin
@@ -69,8 +68,6 @@ func run(ctx context.Context, args []string) int {
 	var data any
 	controlCmd := false
 	switch cmd {
-	case "skills":
-		err = skillsCmd(args)
 	case "_omp":
 		err = omp.Serve(args)
 	case "omp":
