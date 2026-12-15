@@ -47,6 +47,7 @@ Control (Claude, Codex, OMP):
   roles              Configured launch presets
   omp install        Enable foreground OMP control [--profile NAME]
   omp status         Check the installed extension [--profile NAME]
+  omp uninstall      Remove the foreground extension [--profile NAME]
 
 Use thread COMMAND --help for flags. REF accepts an ID, unique prefix, title,
 transcript path, or codex://threads/ link. Control commands emit JSON.`
@@ -71,7 +72,7 @@ func run(ctx context.Context, args []string) int {
 		err = omp.Serve(args)
 	case "omp":
 		controlCmd = true
-		const usage = "install|status [--profile NAME]"
+		const usage = "install|status|uninstall [--profile NAME]"
 		f := flags("omp", usage)
 		profile := f.String("profile", "", "select a named OMP profile")
 		if err = f.Parse(args); err == nil {
@@ -80,6 +81,8 @@ func run(ctx context.Context, args []string) int {
 				data, err = omp.Install(*profile)
 			case f.NArg() == 1 && f.Arg(0) == "status":
 				data, err = omp.ExtensionStatus(*profile)
+			case f.NArg() == 1 && f.Arg(0) == "uninstall":
+				data, err = omp.Uninstall(*profile)
 			default:
 				err = errors.New("usage: thread omp " + usage)
 			}

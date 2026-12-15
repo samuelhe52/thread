@@ -731,6 +731,24 @@ for line in sys.stdin:
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["extensionStatus"], "stale")
 
+    def test_omp_uninstall_legacy_extension(self):
+        path = os.path.join(self.tmp, "omp", "extensions", "thread.js")
+        code, out, err = self.run_cli("omp", "uninstall")
+        self.assertEqual((code, err), (0, ""))
+        self.assertFalse(json.loads(out)["removed"])
+        self.assertFalse(os.path.exists(os.path.dirname(path)))
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("// Installed by thread omp install\n// legacy copy\n")
+        self.assertNotEqual(self.run_cli("omp", "uninstall", "extra")[0], 0)
+        code, out, err = self.run_cli("omp", "uninstall", "--profile", "default")
+        self.assertEqual((code, err), (0, ""))
+        info = json.loads(out)
+        self.assertEqual(info["path"], path)
+        self.assertTrue(info["removed"])
+        self.assertIn("Restart", info["note"])
+        self.assertFalse(os.path.exists(path))
+
     def test_omp_review_points_to_native_command(self):
         code, out, _ = self.run_cli("review", "--agent", "omp")
         self.assertEqual(code, 1)

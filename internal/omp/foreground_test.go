@@ -59,6 +59,51 @@ func TestExtensionInstall(t *testing.T) {
 	}
 }
 
+func TestExtensionUninstall(t *testing.T) {
+	path := isolatedInstall(t)
+	work, err := Install("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, removed := range []bool{true, false} {
+		out, err := Uninstall("work")
+		if err != nil || out["path"] != work["path"] || out["removed"] != removed {
+			t.Fatalf("uninstall: %v %v", out, err)
+		}
+	}
+	if got, err := ExtensionStatus("work"); err != nil || got["extensionStatus"] != "missing" {
+		t.Fatalf("work: %v %v", got, err)
+	}
+	if got, err := ExtensionStatus("default"); err != nil || got["extensionStatus"] != "current" {
+		t.Fatalf("default: %v %v", got, err)
+	}
+	if _, err := socketDir(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall("../other"); err == nil {
+		t.Fatal("accepted an invalid profile")
+	}
+	link := work["path"].(string)
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall("work"); err == nil {
+		t.Fatal("accepted a symlink")
+	}
+	if target, err := os.Readlink(link); err != nil || target != path {
+		t.Fatalf("changed symlink: %q %v", target, err)
+	}
+	if err := os.WriteFile(path, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Uninstall(""); err == nil {
+		t.Fatal("accepted an unrelated file")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "unrelated" {
+		t.Fatalf("changed unrelated file: %q %v", data, err)
+	}
+}
+
 func TestExtensionUpgrade(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PI_CONFIG_DIR", "")

@@ -145,3 +145,25 @@ func Install(profile string) (control.Result, error) {
 	}
 	return control.Result{"path": path, "extensionVersion": extensionVersion, "note": "Restart interactive OMP to enable foreground control."}, nil
 }
+
+// Uninstall removes only the selected profile's managed copy. Running
+// terminals and RPC workers still own their sockets.
+func Uninstall(profile string) (control.Result, error) {
+	path, err := extensionPath(strings.TrimSpace(profile))
+	if err != nil {
+		return nil, err
+	}
+	prior, err := installedExtension(path)
+	if err != nil {
+		return nil, err
+	}
+	removed := false
+	if prior != nil {
+		err = os.Remove(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		removed = err == nil
+	}
+	return control.Result{"path": path, "removed": removed, "note": "Restart any running OMP terminals for this profile to disable foreground control."}, nil
+}
