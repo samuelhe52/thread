@@ -28,11 +28,11 @@ var backends = map[string]backend{"claude": {claude.Run, claude.Targets}, "codex
 // its contents. For control, use only known store IDs or runtime identities.
 func target(ctx context.Context, ref, agent string) (control.Target, error) {
 	key, id := history.Reference(ref)
-	if strings.TrimSpace(ref) == "" {
+	if key == "" {
 		return control.Target{}, errors.New("empty session reference")
 	}
 	if id {
-		e, err := history.Resolve(key, agent)
+		e, err := history.ResolveID(key, agent)
 		if err == nil {
 			if e.Agent == "agy" {
 				return control.Target{}, errors.New("agy is read-only")
@@ -272,6 +272,9 @@ func waitMany(ctx context.Context, refs []string, r control.Request, anyDone boo
 		r.Agent = results[0]["agent"].(string)
 		r.ID = results[0]["threadId"].(string)
 		return run(ctx, r)
+	}
+	if err := errors.Join(failures...); err != nil {
+		return control.Result{"results": results, "finished": false, "error": err.Error()}, err
 	}
 	for _, i := range pending {
 		q := r

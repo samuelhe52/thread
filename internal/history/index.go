@@ -188,7 +188,20 @@ func Resolve(ref, agent string) (*Entry, error) {
 		}
 		return e, nil
 	}
+	return resolveIndexed(ref, agent, false)
+}
+
+// ResolveID consults only the store index, never a file in the caller's
+// workspace or a title that happens to contain the supplied ID.
+func ResolveID(ref, agent string) (*Entry, error) {
+	return resolveIndexed(ref, agent, true)
+}
+
+func resolveIndexed(ref, agent string, onlyID bool) (*Entry, error) {
 	key, id := Reference(ref)
+	if onlyID && !id {
+		return nil, fmt.Errorf("%q is not a session id", ref)
+	}
 	if len(key) < 3 {
 		return nil, fmt.Errorf("%q is not a session id", ref)
 	}

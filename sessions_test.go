@@ -29,6 +29,31 @@ func TestMultiWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Run("local file cannot redirect a control ID", func(t *testing.T) {
+		t.Chdir(root)
+		for _, ref := range []string{a, a[:8]} {
+			if err := os.WriteFile(ref, []byte(`{"type":"session","id":"`+b+`"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := target(t.Context(), ref, "")
+			if err != nil || got.ID != a || got.Agent != "claude" {
+				t.Errorf("control %s resolved to %+v: %v", ref, got, err)
+			}
+		}
+	})
+	for _, bad := range []string{b[:8], "cccccccc"} {
+		t.Run("invalid wait "+bad, func(t *testing.T) {
+			out, err := waitMany(t.Context(), []string{b, bad}, control.Request{Agent: "omp", Command: "wait"}, false,
+				func(context.Context, control.Request) (control.Result, error) {
+					t.Error("subscribed despite invalid references")
+					return control.Result{"finished": true}, nil
+				})
+			items := out["results"].([]control.Result)
+			if err == nil || out["finished"] != false || items[0]["pending"] != true || items[1]["error"] == nil {
+				t.Fatalf("missing per-session resolution status: %v, %v", out, err)
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name         string
 		any, blocked bool
