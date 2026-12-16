@@ -229,6 +229,11 @@ class Base(unittest.TestCase):
 
 
 class LiveTests(Base):
+    def setUp(self):
+        super().setUp()
+        # The default under macOS TMPDIR can exceed the Unix socket path limit.
+        os.environ["CODEXCTL_SOCK"] = os.path.join(self.tmp, "codex.sock")
+
     def with_server(self, path, serve, *args):
         def accept():
             conn, _ = listener.accept()
@@ -245,6 +250,53 @@ class LiveTests(Base):
             future.result()
             self.assertEqual((code, err), (0, ""))
             return json.loads(out)
+
+    def test_absent_runtimes_only_warn_when_selected(self):
+        os.environ["PATH"] = self.tmp
+        os.unlink(os.path.join(self.tmp, "agy"))
+        root = Path(os.environ["OMP_DAEMON_DIR"])
+        root.mkdir()
+        (root / "token").write_text("synthetic")
+        codex = os.environ["CODEXCTL_SOCK"]
+
+        for stale in (False, True):
+            if stale:
+                for path in (codex, str(root / "daemon.sock")):
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.bind(path)
+            for args in (("live",), ("list", "--running")):
+                with self.subTest(stale=stale, args=args):
+                    code, out, err = self.run_cli(*args, "--json")
+                    self.assertEqual((code, json.loads(out), err), (0, [], ""))
+                    for agent in ("omp", "codex", "agy"):
+                        code, out, err = self.run_cli(*args, "--agent", agent, "--json")
+                        self.assertEqual((code, json.loads(out)), (0, []))
+                        self.assertIn(f"{agent} live discovery unavailable", err)
+
+    def test_lookup_omits_absent_backends_but_control_still_fails(self):
+        code, out, _ = self.run_cli("status", "missing")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["error"], 'no controllable session matches "missing"')
+        for agent, detail in (("claude", "CLI not found"), ("codex", "cannot reach Codex daemon")):
+            code, out, _ = self.run_cli("status", "missing", "--agent", agent)
+            self.assertEqual(code, 1)
+            self.assertIn(detail, json.loads(out)["error"])
+        self.codex()
+        code, out, _ = self.run_cli("status", CODEX_ID)
+        self.assertEqual(code, 1)
+        self.assertIn("cannot reach Codex daemon", json.loads(out)["error"])
+
+    def test_aggregate_discovery_reports_broken_sources(self):
+        root = Path(os.environ["OMP_DAEMON_DIR"])
+        root.mkdir()
+        self.agy_listing("unexpected format")
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(root / "daemon.sock"))
+            code, out, err = self.run_cli("live", "--json")
+            self.assertEqual((code, json.loads(out)), (0, []))
+            self.assertIn("omp live discovery unavailable", err)
+            self.assertIn(str(root / "token"), err)
+            self.assertIn("unrecognized agy conversations list output", err)
 
     def test_omp_existing_room_legacy_and_current_peers(self):
         root = os.environ["OMP_DAEMON_DIR"]
@@ -275,7 +327,7 @@ class LiveTests(Base):
             self.assertEqual(result["status"], "idle")
 
     def test_codex_pages_and_approval(self):
-        path = os.environ["CODEXCTL_SOCK"] = os.path.join(self.tmp, "codex.sock")
+        path = os.environ["CODEXCTL_SOCK"]
 
         def serve(f):
             headers = {}
@@ -329,8 +381,7 @@ class LiveTests(Base):
         code, out, err = self.run_cli("live", "--waiting", "--json", "--cwd", "/work")
         self.assertEqual(code, 0)
         self.assertEqual([r["id"] for r in json.loads(out)], [CLAUDE_ID])
-        self.assertIn("codex live discovery unavailable", err)
-        self.assertIn("omp live discovery unavailable", err)
+        self.assertEqual(err, "")
         self.assertEqual(self.run_cli("live", "--agent", "claude", "--cwd", "/work/pro", "--json")[1].strip(), "[]")
         self.assertIn(CLAUDE_ID2, self.run_cli("live", "--running", "--agent", "claude")[1])
 

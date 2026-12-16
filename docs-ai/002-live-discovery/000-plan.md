@@ -29,6 +29,10 @@ The OMP mesh protocol and Antigravity database are internal interfaces. Versions
 | --- | --- |
 | Assume one shared Codex app-server. | That is the normal setup. Finding standalone processes would require inspecting open files. |
 | No process scanning, hooks or daemon of our own. | Native sources identify sessions exactly. Processes and sessions don't map one to one. |
-| Report an unreachable runtime as an error. | An empty list would claim that nothing is running. |
+| Report an unreachable runtime as an error. Superseded by [002](002-absent-runtimes.md) for absent runtimes during cross-agent discovery. | An empty list would claim that nothing is running. |
 | Label transcript estimates `running?` and unknown activity `open`. | Readers must be able to tell a guess from a confirmed state. |
 | Never start a runtime to answer `live`. | Looking shouldn't change what is running. |
+
+## Amendments
+
+- 2026-12-16 — [Quiet discovery for absent runtimes](002-absent-runtimes.md)

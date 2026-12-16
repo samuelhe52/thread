@@ -57,7 +57,7 @@ func target(ctx context.Context, ref, agent string) (control.Target, error) {
 			continue
 		}
 		rows, err := backends[a].targets(ctx)
-		if err != nil {
+		if err := control.DiscoveryError(err, agent != ""); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", a, err))
 		}
 		for _, t := range rows {

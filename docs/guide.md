@@ -24,6 +24,10 @@ thread meta ID                        # one line per turn
 
 `thread live` asks each agent what's open and never starts one. Use `--running`, `--waiting` or `--here` to narrow the list.
 
+`thread live` and `thread list --running` silently skip missing or refused Codex and OMP daemon sockets and a missing `agy` CLI. OMP workers and connected terminals can still appear without the mesh. Use `--agent NAME` on either command to see why a source is unavailable.
+
+A failed handshake, a missing token for an existing OMP socket or an unrecognized response still produces a warning on stderr. The command can succeed with partial results, including with `--json`.
+
 - `open` means the session exists but its activity is unknown.
 - `running?` in `list`, `read` and `meta` is a guess from the transcript.
 - Codex sessions outside its shared server don't appear.
@@ -31,6 +35,8 @@ thread meta ID                        # one line per turn
 - Antigravity can't report that it's waiting, and its status may lag.
 
 ## Working with workers
+
+When a name or prefix matches no worker, the error omits missing CLIs and inactive daemons unless you select the agent with `--agent`. Once a session is identified, failures to reach its controller are reported.
 
 Control commands print JSON. `finished` means the work settled, not that it succeeded, so check the result.
 

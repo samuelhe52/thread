@@ -36,6 +36,8 @@ thread read ID         # a session's prompts, replies and tool counts
 thread live            # what's open right now
 ```
 
+`thread live` skips agents that aren't installed or running. If a session is missing, try `thread live --agent codex` (or the relevant agent) to see [discovery diagnostics](docs/guide.md#live-sessions).
+
 Restart your agents to load the skill. Then paste a session ID into one and ask about it.
 
 ## Supported features

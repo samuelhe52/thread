@@ -61,7 +61,7 @@ func runCLI(ctx context.Context, cwd string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("claude %s: %w", args[0], ctx.Err())
 	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("claude CLI not found (%s); install Claude Code or set C3TL_CLAUDE", bin)
+		return nil, control.RuntimeAbsent{Err: fmt.Errorf("claude CLI not found (%s); install Claude Code or set C3TL_CLAUDE", bin)}
 	}
 	return nil, fmt.Errorf("claude %s: %s", args[0], cmp.Or(strings.TrimSpace(stderr.String()), strings.TrimSpace(string(out)), err.Error()))
 }

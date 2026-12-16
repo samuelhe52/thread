@@ -60,10 +60,8 @@ func meshDir() string {
 // hasn't written to it yet. Only the RPC process doing the resume is ours.
 func CheckOMPPeers(ctx context.Context, id string, pid int) error {
 	peers, err := mesh(ctx)
-	if errors.Is(err, os.ErrNotExist) {
-		if _, statErr := os.Stat(filepath.Join(meshDir(), "daemon.sock")); errors.Is(statErr, os.ErrNotExist) {
-			return nil
-		}
+	if _, absent := err.(control.RuntimeAbsent); absent {
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("cannot verify OMP session ownership in the mesh: %w", err)
@@ -78,6 +76,17 @@ func CheckOMPPeers(ctx context.Context, id string, pid int) error {
 
 func mesh(ctx context.Context) ([]control.Target, error) {
 	root := meshDir()
+	peers, err := queryMesh(ctx, root)
+	// OMP can leave its token behind after the daemon exits.
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Stat(filepath.Join(root, "daemon.sock")); errors.Is(statErr, os.ErrNotExist) {
+			return nil, control.RuntimeAbsent{Err: statErr}
+		}
+	}
+	return peers, err
+}
+
+func queryMesh(ctx context.Context, root string) ([]control.Target, error) {
 	token, err := os.ReadFile(filepath.Join(root, "token"))
 	if err != nil {
 		return nil, err
@@ -216,13 +225,19 @@ type Runtimes struct {
 	OMP   func(context.Context) ([]control.Target, error)
 }
 type snapshot struct {
-	rows map[string]control.Target
-	err  error
+	rows      map[string]control.Target
+	err       error
+	workerErr error
+}
+
+// An absent mesh must not hide errors from independent OMP workers.
+func (s snapshot) diagnostic(explicit bool) error {
+	return errors.Join(control.DiscoveryError(s.err, explicit), s.workerErr)
 }
 
 func (rt Runtimes) live(ctx context.Context, agent, target string) snapshot {
 	var rows []control.Target
-	var err error
+	var err, workerErr error
 	switch agent {
 	case "claude":
 		rows = claudeLive()
@@ -232,11 +247,11 @@ func (rt Runtimes) live(ctx context.Context, agent, target string) snapshot {
 		rows, err = rt.Codex(ctx, target)
 	case "omp":
 		rows, err = mesh(ctx)
-		workers, e := rt.OMP(ctx)
+		var workers []control.Target
+		workers, workerErr = rt.OMP(ctx)
 		rows = append(rows, workers...)
-		err = errors.Join(err, e)
 	}
-	out := snapshot{map[string]control.Target{}, err}
+	out := snapshot{rows: map[string]control.Target{}, err: err, workerErr: workerErr}
 	for _, r := range rows {
 		r.Agent = agent
 		if r.Status == "active" {
@@ -369,8 +384,8 @@ func (rt Runtimes) List(ctx context.Context, cmd string, o Options) error {
 				continue
 			}
 			s := rt.live(ctx, agent, "")
-			if s.err != nil {
-				fmt.Fprintf(os.Stderr, "thread: %s live discovery unavailable: %v\n", agent, s.err)
+			if err := s.diagnostic(o.Agent != ""); err != nil {
+				fmt.Fprintf(os.Stderr, "thread: %s live discovery unavailable: %v\n", agent, err)
 			}
 			for _, r := range s.rows {
 				if r.Sub && !o.All || r.Updated.Before(o.Since) || !within(o.Cwd, r.Cwd) {
