@@ -1,13 +1,15 @@
 ---
 name: thread
-description: "Read, find, launch, steer, wait on and stop Claude Code, Codex and OMP sessions, and read Antigravity CLI (agy) sessions. Use whenever a message contains a session ID (UUID, short prefix or codex://threads/ link), refers to another session, asks which agents are running or what they are doing, or asks to delegate work or a review."
+description: "Read and manage Claude Code, Codex and OMP sessions, and read Antigravity CLI (agy) sessions. Use for a pasted session ID or link, questions about a specific session, requests to find a past conversation, check agent activity, delegate work or a review, or control a session."
 ---
 
 # thread
 
 ## Read and discover
 
-A pasted ID is a request to read that session, even without accompanying text. Use `thread read ID` rather than searching session stores or writing a parser. Read independent IDs in parallel. A full ID, unique prefix, link, transcript path or title works.
+A session ID or link on its own means `thread read ID`. With a question, start with the identified session and stay there. A full ID, unique prefix, link, transcript path or title works. Read independent IDs in parallel.
+
+Use `thread find` only when the user asks to locate a conversation or search across sessions. Distinguish requests for checking the project files or Git history from requests for search other chats.
 
 `read` is capped at 12k characters by default, so don't pipe it through `head` or `tail`. Use the footer commands to recover trimmed material.
 
@@ -15,7 +17,7 @@ A pasted ID is a request to read that session, even without accompanying text. U
 | ------------------------------ | ------------------------------------------------------------------------------ |
 | Open sessions and current work | `thread live` (also `--running`, `--waiting`, `--here`, `--all` for subagents) |
 | Recent history                 | `thread list --since 2d`                                                       |
-| Locate a conversation          | `thread find 'phrase' --since 7d` (`--in all` includes tool output)            |
+| Locate a conversation          | `thread find 'phrase' --since 7d`                                              |
 | Turn index                     | `thread meta ID`                                                               |
 | Individual tool calls          | `thread read ID --tools`                                                       |
 | One turn, results and patches  | `thread read ID --turns 5 --outputs`                                           |
@@ -24,7 +26,11 @@ A pasted ID is a request to read that session, even without accompanying text. U
 | File-tool edits                | `thread changes ID --diff` (look for shell writes in `read` or `grep`)         |
 | Recorded token use             | `thread usage ID` or `thread usage --since 12h --by agent`                     |
 
-Wide `find` searches can take tens of seconds. Use the requested time range. If the date is unknown, start with a distinctive phrase and `--since 7d`, then widen to 30d or further as needed. Use `--agent` when known and `--in user` for a remembered prompt. `-n` limits results, so a miss can still scan the entire window.
+Wide `find` searches can take a long time, so:
+
+- Avoid unnecessary searches.
+- Use the requested time range. If the date is unknown, start with a distinctive phrase and `--since 7d`, then widen to 30d or further as needed.
+- Use `--agent` when known and `--in user` for a remembered prompt. `-n` limits results, so a miss can still scan the entire window.
 
 `thread live` and `thread list --running` skip absent runtimes. If an expected session is missing, retry with `--agent NAME` for diagnostics. A warning on stderr means the roster may be incomplete. `running?` is a transcript estimate, `open` means activity is unknown. To read only new activity, use the footer's `--since` command. Report missing usage as unavailable, not zero.
 
