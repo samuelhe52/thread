@@ -111,7 +111,7 @@ func selectTurns(th *Thread, opts Options) ([]selectedTurn, error) {
 }
 
 func renderTurnHeading(t selectedTurn) string {
-	line := fmt.Sprintf("\n## turn %d · %s", t.Index, renderTime(t.TS))
+	line := fmt.Sprintf("\n## turn %d · %s", t.Index, renderTurnTime(t.Turn))
 	switch t.Origin {
 	case "notification":
 		line += " · background notification"
@@ -282,8 +282,8 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 	head := renderHeader(th, listLimit)
 	var newest time.Time
 	for _, t := range th.Turns {
-		if t.End.After(newest) {
-			newest = t.End
+		if t.LastActivity.After(newest) {
+			newest = t.LastActivity
 		}
 	}
 	if newest.IsZero() {

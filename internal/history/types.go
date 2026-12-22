@@ -30,8 +30,11 @@ type Attachment struct {
 type Turn struct {
 	Index              int
 	ID, Origin, Status string
-	TS, End            time.Time
-	Items              []*Item
+	TS                 time.Time
+	// End is when the agent finished, or zero if the transcript doesn't say.
+	// LastActivity is the newest item and says nothing about completion.
+	End, LastActivity time.Time
+	Items             []*Item
 }
 type Item struct {
 	Kind, Text, Name, Line, Input, Output, Diff, ID, Full string

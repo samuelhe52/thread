@@ -154,6 +154,8 @@ func parseCodexRows(th *Thread, rows []map[string]any) {
 				}
 				if turn != nil {
 					turn.Status = "completed"
+					// completed_at is the same moment truncated to a whole second.
+					turn.End = ts
 					if event == "turn_aborted" {
 						turn.Status = "aborted (" + first(str(p["reason"]), "interrupted") + ")"
 					}

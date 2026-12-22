@@ -74,6 +74,55 @@ func renderTime(t time.Time) string {
 	return t.Local().Format("01-02 15:04")
 }
 
+// turnEnd hides an end time while the turn is unfinished: a stop hook can still
+// be running, or a live runtime may have reopened the turn.
+func turnEnd(t *Turn) time.Time {
+	switch t.Status {
+	case "open", "waiting", "unfinished":
+		return time.Time{}
+	}
+	if t.End.Before(t.TS) {
+		return time.Time{}
+	}
+	return t.End
+}
+
+func renderTurnTime(t *Turn) string {
+	start, end := renderTime(t.TS), turnEnd(t)
+	if end.IsZero() {
+		return start
+	}
+	finish := renderTime(end)
+	if t.TS.IsZero() {
+		return start + " → " + finish
+	}
+	if t.TS.Local().Format(time.DateOnly) == end.Local().Format(time.DateOnly) {
+		finish = end.Local().Format("15:04")
+	}
+	return start + " → " + finish + " · " + renderDuration(end.Sub(t.TS))
+}
+
+func renderDuration(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return "<1s"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", d/time.Second)
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %ds", d/time.Minute, d%time.Minute/time.Second)
+	}
+	return fmt.Sprintf("%dh %dm", d/time.Hour, d%time.Hour/time.Minute)
+}
+
+func renderTurnJSON(t *Turn) map[string]any {
+	end := turnEnd(t)
+	d := map[string]any{"index": t.Index, "ts": renderNullable(renderISO(t.TS)), "end_ts": renderNullable(renderISO(end)), "duration_ms": nil, "status": t.Status}
+	if !end.IsZero() && !t.TS.IsZero() {
+		d["duration_ms"] = end.Sub(t.TS).Milliseconds()
+	}
+	return d
+}
+
 func renderTitle(th *Thread, n int) string {
 	if th.Title == "" {
 		return ""
@@ -300,7 +349,8 @@ func renderThreadJSON(th *Thread, selected []selectedTurn, meta, full bool) (str
 					break
 				}
 			}
-			turns[n] = map[string]any{"index": t.Index, "ts": renderNullable(renderISO(t.TS)), "status": t.Status, "prompt": prompt}
+			turns[n] = renderTurnJSON(t)
+			turns[n]["prompt"] = prompt
 		}
 	} else {
 		turns = make([]map[string]any, len(selected))
@@ -309,7 +359,8 @@ func renderThreadJSON(th *Thread, selected []selectedTurn, meta, full bool) (str
 			for j, item := range t.items {
 				items[j] = renderItemJSON(item, full)
 			}
-			turns[n] = map[string]any{"index": t.Index, "ts": renderNullable(renderISO(t.TS)), "status": t.Status, "origin": t.Origin, "items": items}
+			turns[n] = renderTurnJSON(t.Turn)
+			turns[n]["origin"], turns[n]["items"] = t.Origin, items
 		}
 	}
 	files := changedFiles(th)

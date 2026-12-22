@@ -148,6 +148,7 @@ func claudeUser(th *Thread, ts time.Time, row map[string]any, content any) {
 	case strings.HasPrefix(text, "[Request interrupted"):
 		th.addNote(ts, "[interrupted by the user]")
 		th.lastTurn().Status = "interrupted"
+		th.lastTurn().End = ts
 	case strings.HasPrefix(text, "/"):
 		th.addPrompt(ts, "command", text, images)
 	default:
@@ -204,6 +205,14 @@ func parseClaude(th *Thread) error {
 				th.Model = model
 			}
 			th.Effort = first(str(r["effort"]), th.Effort)
+			// VS Code and desktop sessions often lack turn_duration. A reply after
+			// end_turn means the turn went on, for example because of a stop hook.
+			if last := th.lastTurn(); last != nil {
+				last.End = time.Time{}
+				if str(msg["stop_reason"]) == "end_turn" {
+					last.End = ts
+				}
+			}
 			if r["isApiErrorMessage"] == true || r["error"] != nil && r["error"] != false && r["error"] != "" {
 				detail := textOf(content)
 				if detail == "" {
@@ -230,8 +239,13 @@ func parseClaude(th *Thread) error {
 			case "compact_boundary":
 				th.Compactions++
 			case "turn_duration", "local_command":
-				if last := th.lastTurn(); last != nil && last.Status == "open" {
-					last.Status = "completed"
+				if last := th.lastTurn(); last != nil {
+					if last.Status == "open" {
+						last.Status = "completed"
+					}
+					if r["subtype"] == "turn_duration" {
+						last.End = ts
+					}
 				}
 			}
 		}
@@ -264,6 +278,11 @@ func claudeStatus(th *Thread, reg map[string]any) {
 				last.Status = "completed"
 			case "waiting":
 				last.Status = "waiting"
+			case "busy":
+			default:
+				if !last.End.IsZero() {
+					last.Status = "completed"
+				}
 			}
 		}
 		th.Title = first(th.Title, str(reg["name"]))
@@ -271,6 +290,9 @@ func claudeStatus(th *Thread, reg map[string]any) {
 	}
 	th.Status, th.StatusDetail = "closed", "no live process"
 	if last != nil {
+		if last.Status == "open" && !last.End.IsZero() {
+			last.Status = "completed"
+		}
 		if last.Status == "open" {
 			if time.Since(th.Entry.Mtime) <= runningWindow {
 				th.Status, th.StatusDetail = "running?", "last turn has no end marker and the file changed recently"

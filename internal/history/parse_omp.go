@@ -147,7 +147,14 @@ func ompMessage(th *Thread, ts time.Time, msg map[string]any, pending map[string
 			}
 		}
 		stop := str(msg["stopReason"])
+		if last := th.lastTurn(); last != nil {
+			last.End = time.Time{}
+		}
 		if last := th.lastTurn(); last != nil && stop != "" && stop != "toolUse" {
+			last.End = ParseTime(msg["completedAt"])
+			if last.End.IsZero() {
+				last.End = ts
+			}
 			if stop == "stop" || stop == "end_turn" {
 				stop = "completed"
 			}

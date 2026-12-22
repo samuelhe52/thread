@@ -13,7 +13,7 @@ func TestReadFilteredContinuation(t *testing.T) {
 	later := start.Add(time.Minute)
 	th := &Thread{Entry: &Entry{}, Turns: []*Turn{
 		{Index: 1, TS: start, Items: []*Item{{Kind: "user", Text: "before"}}},
-		{Index: 2, TS: start, End: later, Items: []*Item{
+		{Index: 2, TS: start, LastActivity: later, Items: []*Item{
 			{Kind: "user", Text: "at boundary"},
 			{Kind: "note", Text: "always visible", TS: later},
 			{Kind: "assistant", Text: "filtered", TS: later},

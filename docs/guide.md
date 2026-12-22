@@ -20,6 +20,8 @@ thread meta ID                        # one line per turn
 
 `grep` uses Go regular expressions. Add `-F` for literal text. Most reading commands accept `--agent` to search one agent's sessions and `--json` for scripts.
 
+`read` shows when each turn started and ended and how long it took. JSON output from `read` and `meta` has `end_ts` and `duration_ms` for each turn. They are null while a turn is running, when the transcript has no reliable end time, and for all Antigravity turns.
+
 ## Live sessions
 
 `thread live` asks each agent what's open and never starts one. Use `--running`, `--waiting` or `--here` to narrow the list.

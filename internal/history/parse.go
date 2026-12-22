@@ -44,11 +44,11 @@ func loadTranscript(e *Entry) (*Thread, error) {
 	}
 	th.Updated = th.Created
 	for n, turn := range th.Turns {
-		if turn.End.IsZero() {
-			turn.End = turn.TS
+		if turn.LastActivity.IsZero() {
+			turn.LastActivity = turn.TS
 		}
-		if turn.End.After(th.Updated) {
-			th.Updated = turn.End
+		if turn.LastActivity.After(th.Updated) {
+			th.Updated = turn.LastActivity
 		}
 		if n < len(th.Turns)-1 && turn.Status == "open" {
 			// A later prompt superseded this turn without an end marker.
@@ -96,8 +96,8 @@ func (th *Thread) addItem(ts time.Time, item *Item) {
 	}
 	item.TS = ts
 	t.Items = append(t.Items, item)
-	if ts.After(t.End) {
-		t.End = ts
+	if ts.After(t.LastActivity) {
+		t.LastActivity = ts
 	}
 }
 
