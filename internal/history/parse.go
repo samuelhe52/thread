@@ -18,6 +18,9 @@ const runningWindow = 15 * time.Minute
 func Load(e *Entry) (*Thread, error) {
 	th, err := loadTranscript(e)
 	if err == nil {
+		if e.Agent == "agy" {
+			agyEndTimes(th)
+		}
 		th.findMentions()
 	}
 	return th, err

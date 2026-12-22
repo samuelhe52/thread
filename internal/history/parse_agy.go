@@ -186,6 +186,13 @@ func parseAgySteps(th *Thread, rows []map[string]any, compact bool) {
 		case "PLANNER_RESPONSE":
 			th.Model = first(str(r["model"]), th.Model)
 			calls := array(r["tool_calls"])
+			// A background result can continue the turn after a final reply.
+			if last := th.lastTurn(); last != nil {
+				last.agyEnd = agyStep{}
+				if status != "" && status != "RUNNING" && (status != "DONE" || len(calls) == 0) {
+					last.agyEnd = agyStep{index: idx, kind: agyPlannerStep, created: ts}
+				}
+			}
 			if text != "" {
 				th.addItem(ts, &Item{Kind: "assistant", Text: text, Final: len(calls) == 0, HasFinal: true})
 			}
@@ -210,6 +217,7 @@ func parseAgySteps(th *Thread, rows []map[string]any, compact bool) {
 		case "ERROR_MESSAGE":
 			th.addNote(ts, first(str(r["error"]), text, "AGY error"))
 			th.lastTurn().Status = "error"
+			th.lastTurn().agyEnd = agyStep{index: idx, kind: agyErrorStep, created: ts}
 		case "CHECKPOINT":
 			th.Compactions++
 			th.addNote(ts, "[context compacted]")

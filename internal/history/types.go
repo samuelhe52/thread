@@ -34,6 +34,7 @@ type Turn struct {
 	// End is when the agent finished, or zero if the transcript doesn't say.
 	// LastActivity is the newest item and says nothing about completion.
 	End, LastActivity time.Time
+	agyEnd            agyStep
 	Items             []*Item
 }
 type Item struct {

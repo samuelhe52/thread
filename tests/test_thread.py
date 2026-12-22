@@ -452,6 +452,56 @@ class AgyTests(Base):
         self.assertIn("quota exceeded", out)
         self.assertIn("truncated", out)
 
+    def test_end_times_come_from_matching_database_steps(self):
+        def varint(n):
+            out = b""
+            while n > 127:
+                out, n = out + bytes([n & 127 | 128]), n >> 7
+            return out + bytes([n])
+
+        def stamp(field, offset, nanos=0):
+            seconds = int(datetime.datetime.fromisoformat(iso(offset).replace("Z", "+00:00")).timestamp())
+            body = b"\x08" + varint(seconds) + b"\x10" + varint(nanos)
+            return varint(field << 3 | 2) + varint(len(body)) + body
+
+        def prompt(step, ts):
+            return dict(step_index=step, type="USER_INPUT", content="go", created_at=iso(ts))
+
+        def reply(step, ts, **kw):
+            return dict(step_index=step, type="PLANNER_RESPONSE", status="DONE", content="done", created_at=iso(ts), **kw)
+
+        call = [dict(name="run_command", args=dict(CommandLine="make"))]
+        write_jsonl(os.path.join(self.logs, "transcript_full.jsonl"), [
+            prompt(0, 0), reply(1, 1),
+            # A final reply that background work continued.
+            prompt(2, 20), reply(3, 21), reply(4, 25, tool_calls=call), reply(5, 30),
+            prompt(6, 40), dict(step_index=7, type="ERROR_MESSAGE", error="quota", created_at=iso(41)),
+            prompt(8, 50), reply(9, 51),  # Index reused by another step type.
+            prompt(10, 60), reply(11, 61),  # Index reused by another reply.
+            prompt(12, 70), reply(13, 71),  # Corrupt metadata.
+            prompt(14, 80), reply(15, 81), reply(16, 82, tool_calls=call),  # Still working.
+        ])
+        turns = lambda: json.loads(self.run_cli("meta", AGY_ID, "--json")[1])["turns"]
+        self.assertEqual([t["duration_ms"] for t in turns()], [None] * 7)
+        os.makedirs(os.path.join(self.root, "conversations"))
+        db = sqlite3.connect(os.path.join(self.root, "conversations", AGY_ID + ".db"))
+        try:
+            db.execute("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, metadata blob)")
+            db.executemany("INSERT INTO steps VALUES (?, ?, ?)", [
+                (1, 15, stamp(1, 1, 400000000) + b"\x18\x05" + stamp(8, 9, 500000000)),
+                (3, 15, stamp(1, 21) + stamp(8, 23)),
+                (5, 15, stamp(1, 30) + stamp(8, 32)),
+                (7, 17, stamp(1, 41) + stamp(8, 41)),
+                (9, 14, stamp(1, 51) + stamp(8, 52)),
+                (11, 15, stamp(1, 65) + stamp(8, 66)),
+                (13, 15, stamp(1, 71) + stamp(8, 72) + b"\x12\x7f"),
+                (15, 15, stamp(1, 81) + stamp(8, 82)),
+            ])
+            db.commit()
+        finally:
+            db.close()
+        self.assertEqual([t["duration_ms"] for t in turns()], [9500, 12000, 1000, None, None, None, None])
+
     def test_first_turn_zero_time_does_not_hide_running_session(self):
         self.summary()
         with sqlite3.connect(os.path.join(self.root, "conversation_summaries.db")) as db:
