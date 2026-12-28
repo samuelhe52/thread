@@ -11,7 +11,7 @@ A session ID or link on its own means `thread read ID`. With a question, start w
 
 Use `thread find` only when the user asks to locate a conversation or search across sessions. Distinguish requests for checking the project files or Git history from requests for search other chats.
 
-`read` is capped at 12k characters by default, so don't pipe it through `head` or `tail`. Use the footer commands to recover trimmed material.
+`read` is capped at 12k characters by default, so don't pipe it through `head` or `tail`. Use the footer commands to recover trimmed material. `--outputs` clips long calls and results; when exact text matters, read those turns with `--full` before opening the transcript file. Limit `--full` to the turns you need, because it has no size cap.
 
 | Need                           | Command                                                                        |
 | ------------------------------ | ------------------------------------------------------------------------------ |
@@ -21,6 +21,7 @@ Use `thread find` only when the user asks to locate a conversation or search acr
 | Turn index                     | `thread meta ID`                                                               |
 | Individual tool calls          | `thread read ID --tools`                                                       |
 | One turn, results and patches  | `thread read ID --turns 5 --outputs`                                           |
+| Exact code and results (audit) | `thread read ID --turns 5 --full`                                              |
 | Latest turns                   | `thread read ID --turns -3`                                                    |
 | Evidence for a claim           | `thread grep ID 'PATTERN'` (`-i`, `--in outputs`)                              |
 | File-tool edits                | `thread changes ID --diff` (look for shell writes in `read` or `grep`)         |

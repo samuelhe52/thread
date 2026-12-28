@@ -1,7 +1,9 @@
 package history
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,29 +183,83 @@ func renderIndented(out *strings.Builder, text, indent string) {
 	}
 }
 
-func renderTool(item *Item, outputs bool, itemChars int) string {
-	width := 160
-	if outputs {
-		width = 400
-	}
+// Calls keep more text than results when a budget shrinks both: a command cut
+// to a few words says nothing about what ran.
+const minCallChars = 400
+
+// renderTool reports whether any part of the call or its result was cut.
+// A negative itemChars shows everything, including arguments the summary omits.
+func renderTool(item *Item, outputs bool, itemChars int) (string, bool) {
 	var out strings.Builder
 	out.WriteString("  · ")
 	if item.Failed {
 		out.WriteString("✗ ")
 	}
-	line := strings.TrimSpace(first(item.Line, item.Name))
-	out.WriteString(Clip1(strings.ReplaceAll(line, "\n", " ⏎ "), width))
+	var suffix string
 	if item.Failed && item.Exit != nil && *item.Exit != 0 {
-		fmt.Fprintf(&out, " (exit %d)", *item.Exit)
+		suffix = fmt.Sprintf(" (exit %d)", *item.Exit)
 	}
 	if item.Pending {
-		out.WriteString(" (no result)")
+		suffix += " (no result)"
 	}
-	if outputs {
-		renderIndented(&out, renderClipMid(item.Diff, itemChars), "      ")
-		renderIndented(&out, renderClipMid(strings.TrimRightFunc(item.Output, unicode.IsSpace), itemChars), "      │ ")
+	line := strings.TrimSpace(first(item.Line, item.Name))
+	if !outputs {
+		line = strings.ReplaceAll(line, "\n", " ⏎ ")
+		short := Clip1(line, 160)
+		out.WriteString(short + suffix)
+		return out.String(), short != Clip1(line, len(line)+1)
 	}
-	return out.String()
+	clipped := false
+	clip := func(text string, limit int) string {
+		short := renderClipMid(text, limit)
+		clipped = clipped || short != text
+		return short
+	}
+	callChars := itemChars
+	if itemChars >= 0 {
+		callChars = max(minCallChars, itemChars)
+	}
+	head, rest, multiline := strings.Cut(clip(line, callChars), "\n")
+	out.WriteString(head)
+	if multiline {
+		renderIndented(&out, rest, "    ")
+		if suffix != "" {
+			out.WriteString("\n   ")
+		}
+	}
+	out.WriteString(suffix)
+	if itemChars < 0 {
+		renderIndented(&out, renderArguments(item), "    ")
+	}
+	renderIndented(&out, clip(item.Diff, itemChars), "      ")
+	renderIndented(&out, clip(strings.TrimRightFunc(item.Output, unicode.IsSpace), itemChars), "      │ ")
+	return out.String(), clipped
+}
+
+// renderArguments lists the arguments missing from the call's summary line,
+// such as a subagent's prompt. File edits already show theirs as a diff.
+func renderArguments(item *Item) string {
+	if item.Diff != "" {
+		return ""
+	}
+	var args map[string]any
+	if json.Unmarshal([]byte(item.Input), &args) != nil {
+		if strings.Contains(item.Line, strings.TrimSpace(item.Input)) {
+			return ""
+		}
+		return item.Input
+	}
+	var lines []string
+	for _, key := range slices.Sorted(maps.Keys(args)) {
+		value, ok := args[key].(string)
+		if !ok && args[key] != nil {
+			value = toolJSON(args[key])
+		}
+		if value = strings.TrimSpace(value); value != "" && !(ok && strings.Contains(item.Line, value)) {
+			lines = append(lines, key+": "+value)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func summarizedTool(i *Item) bool {
@@ -242,9 +298,12 @@ func buildReadBody(turns []selectedTurn, opts Options) *readBody {
 			case "tool":
 				switch {
 				case opts.Tools:
-					body.add(t.Index, "call", renderTool(i, opts.Outputs, opts.ItemChars), i)
+					text, clipped := renderTool(i, opts.Outputs, opts.ItemChars)
+					body.add(t.Index, "call", text, i)
+					body.blocks[len(body.blocks)-1].clipped = clipped
 				case !summarizedTool(i):
-					body.add(t.Index, "flagged", renderTool(i, false, 0), nil)
+					text, _ := renderTool(i, false, 0)
+					body.add(t.Index, "flagged", text, nil)
 				case !summarized:
 					body.add(t.Index, "tools", renderToolSummary(t.items), nil)
 					summarized = true
@@ -298,7 +357,7 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 		}
 		body.add(0, "note", message, nil)
 	}
-	const trimNotice = 180
+	const trimNotice, clipNotice = 180, 180
 	if budget > 0 {
 		// Include the separators and CLI newline. Don't reserve space for a
 		// trimming notice when the complete transcript already fits.
@@ -312,19 +371,21 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 		if body.size > avail {
 			avail -= trimNotice
 		}
+		// Shrinking to fit can clip calls that are whole at this point.
+		if opts.Tools && body.calls > 0 && (body.size > avail || body.clipNotice(th.ID) != "") {
+			avail -= clipNotice
+		}
 		if opts.Outputs && body.calls > 0 {
 			chars := opts.ItemChars
-			before := body.size
 			for body.size > avail && chars > 120 {
 				chars = max(120, chars*2/5)
 				for n := range body.blocks {
-					if b := &body.blocks[n]; b.tool != nil && (len(b.tool.Output) > chars || len(b.tool.Diff) > chars) {
-						body.replace(b, renderTool(b.tool, true, chars))
+					if b := &body.blocks[n]; b.tool != nil && max(len(b.tool.Line), len(b.tool.Output), len(b.tool.Diff)) > chars {
+						text, clipped := renderTool(b.tool, true, chars)
+						body.replace(b, text)
+						b.clipped = clipped
 					}
 				}
-			}
-			if body.size < before {
-				body.mark(fmt.Sprintf("tool output clipped to %d chars each", chars))
 			}
 		}
 		if len(turns) > 0 && body.size > avail {
@@ -344,6 +405,10 @@ func renderRead(th *Thread, turns []selectedTurn, opts Options) string {
 	out.WriteString("\n\n")
 	body.writeTo(&out)
 	out.WriteString("\n\n---\n")
+	if notice := body.clipNotice(th.ID); notice != "" {
+		out.WriteString(notice)
+		out.WriteByte('\n')
+	}
 	if len(body.trimmed) > 0 {
 		shown := body.trimmed
 		if len(shown) > 3 {

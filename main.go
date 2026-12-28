@@ -173,7 +173,7 @@ func historyCmd(ctx context.Context, cmd string, args []string) error {
 		f.BoolVar(&o.Tools, "tools", false, "show individual tool calls instead of per-turn counts")
 		f.BoolVar(&o.Outputs, "outputs", false, "include individual tool calls, outputs and diffs")
 		f.IntVar(&o.ItemChars, "item-chars", 2000, "per-item clip")
-		f.BoolVar(&o.Full, "full", false, "unclipped outputs, no budget")
+		f.BoolVar(&o.Full, "full", false, "whole calls, outputs and diffs, no budget")
 	case "changes":
 		f.IntVar(&o.Budget, "budget", 20000, "character budget, 0 for unlimited")
 		f.BoolVar(&o.Diff, "diff", false, "include patches")

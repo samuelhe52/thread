@@ -12,6 +12,7 @@ type readBlock struct {
 	kind, text    string
 	tool          *Item
 	last, dropped bool
+	clipped       bool // some of the call or its result is missing
 	length        int
 	original      string
 	originalLen   int
@@ -53,6 +54,29 @@ func (body *readBody) marker(b *readBlock, text string) {
 	b.dropped = false
 	b.kind = "omitted"
 	body.replace(b, text)
+}
+
+// clipNotice names the turns whose visible calls are incomplete, and the read
+// that shows them whole.
+func (body *readBody) clipNotice(id string) string {
+	var turns []int
+	calls := 0
+	for n := range body.blocks {
+		if b := &body.blocks[n]; b.clipped && !b.dropped {
+			calls++
+			if len(turns) == 0 || turns[len(turns)-1] != b.turn {
+				turns = append(turns, b.turn)
+			}
+		}
+	}
+	if calls == 0 {
+		return ""
+	}
+	span := renderSpan(turns)
+	if len(span) > 24 {
+		span = "N"
+	}
+	return fmt.Sprintf("[%s clipped; exact code and results: thread read %s --turns %s --full]", renderPlural(calls, "tool call"), id, span)
 }
 
 func (body *readBody) writeTo(out *strings.Builder) {
@@ -182,7 +206,7 @@ func (body *readBody) fitCalls(latest []readBlock, avail int) {
 	// Even a single clipped result can be large after indenting every line.
 	if excess := body.size - exchange - callBudget; excess > 0 {
 		body.replace(newest, renderClipMid(newest.text, max(0, newest.length-excess-32)))
-		body.mark("latest tool call clipped")
+		newest.clipped = true
 	}
 	if body.size > avail {
 		body.fitExchange(latest, avail)

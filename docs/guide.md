@@ -12,11 +12,12 @@ thread read ID --tools                # list each tool call
 thread read ID --turns 5 --outputs    # one turn, with tool output and diffs
 thread read ID --turns -3             # last three turns
 thread read ID --since 2h             # recent activity only
+thread read ID --turns 5 --full       # one turn, with exact code and results
 thread read ID --full                 # everything, unclipped
 thread meta ID                        # one line per turn
 ```
 
-`read` stops at 12,000 characters by default and keeps the latest prompt and reply first. Its footer says what was left out. Change the limit with `--budget N`, or remove it with `--budget 0`.
+`read` stops at 12,000 characters by default and keeps the latest prompt and reply first. Its footer says what was left out. Change the limit with `--budget N`, or remove it with `--budget 0`. `--outputs` still clips long calls and results without a budget; `--full` doesn't.
 
 `grep` uses Go regular expressions. Add `-F` for literal text. Most reading commands accept `--agent` to search one agent's sessions and `--json` for scripts.
 

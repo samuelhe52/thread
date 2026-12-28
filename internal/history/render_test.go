@@ -220,3 +220,35 @@ func TestReadBudgetPreservesMultibyteEnds(t *testing.T) {
 		t.Fatalf("unexpected clipping: %s", out)
 	}
 }
+
+func TestReadReportsClippedCallsAndFullRestoresThem(t *testing.T) {
+	code := "eval first()\n  " + strings.Repeat("step(); ", 400) + "\nlast()"
+	prompt := "Review " + strings.Repeat("carefully ", 300) + "then stop"
+	th := &Thread{ID: "abc", Entry: &Entry{}, Turns: []*Turn{
+		{Index: 1, Items: []*Item{{Kind: "tool", Line: "$ true"}}},
+		{Index: 2, Items: []*Item{
+			{Kind: "tool", Line: code, Output: strings.Repeat("row ", 3000) + "total"},
+			{Kind: "tool", Line: "agent reviewer: check", Input: toolJSON(map[string]any{"description": "check", "prompt": prompt})},
+		}},
+	}}
+	recover := "thread read abc --turns 2 --full"
+	for _, opts := range []Options{
+		{Tools: true, Budget: 12000},
+		{Outputs: true, ItemChars: 2000},
+		{Outputs: true, ItemChars: 2000, Budget: 2000},
+	} {
+		out, err := Render("read", th, opts)
+		if err != nil || !strings.Contains(out, recover) || opts.Budget > 0 && utf8.RuneCountInString(out)+1 > opts.Budget {
+			t.Fatalf("clipping not reported within budget: %v\n%s", err, out)
+		}
+	}
+	out, err := Render("read", th, Options{Turns: "2", Full: true, ItemChars: 2000, Budget: 12000})
+	if err != nil || strings.Contains(out, "clipped") {
+		t.Fatalf("unexpected clipping: %v\n%s", err, out)
+	}
+	for _, want := range []string{strings.ReplaceAll(code, "\n", "\n    "), "prompt: " + prompt, "row total"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+}
