@@ -1,6 +1,6 @@
 # thread docs-ai rules
 
-These add `thread` specifics to the `write-ai-doc` skill.
+These add `thread` specifics to the `docs-ai` skill.
 
 - This repository is public. Never record session IDs, transcript excerpts, private project names or personal paths. Aggregate measurements are fine.
 - Facts about a harness's stores, protocols or daemon carry the harness version where known and the inspection date. Those interfaces change without notice.
