@@ -129,7 +129,7 @@ func openSearchIndex(text, scope string, entries []*Entry) (*searchIndex, error)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "v1.sqlite")
+	path := filepath.Join(dir, "v2.sqlite")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err

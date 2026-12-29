@@ -639,6 +639,33 @@ class CodexTests(Base):
 
 
 class OmpTests(Base):
+    def test_skill_prompt_rewind_before_reply(self):
+        def skill(uid, parent, ts, prompt, attribution="user"):
+            return dict(type="custom_message", customType="skill-prompt", attribution=attribution,
+                        id=uid, parentId=parent, timestamp=iso(ts), content="Expanded instructions",
+                        details={"prompt": prompt})
+
+        start = "/skill:plan build targets"
+        revised = "Check /skill:lint before packaging"
+        write_jsonl(self.omp(), [
+            dict(type="session", id=OMP_ID, timestamp=iso(0), cwd="/work/omp"),
+            skill("start", None, 1, start),
+            dict(type="message", id="reply", parentId="start", timestamp=iso(2),
+                 message={"role": "assistant", "content": [{"type": "text", "text": "Ready"}]}),
+            skill("old", "reply", 3, "Check /skill:lint after packaging"),
+            dict(type="message", id="discard", parentId="old", timestamp=iso(4),
+                 message={"role": "assistant", "content": [{"type": "text", "text": "Obsolete reply"}]}),
+            skill("new", "reply", 5, revised),
+            skill("auto", "new", 6, "Automatic prompt", attribution="agent"),
+        ])
+        th = self.read_session(start)
+        self.assertEqual([(i["kind"], i["text"]) for t in th["turns"] for i in t["items"]],
+                         [("user", start), ("assistant", "Ready"), ("user", revised)])
+        for phrase, want in [("after packaging", []), (revised, [OMP_ID]), ("Expanded instructions", [])]:
+            code, out, err = self.run_cli("find", phrase, "--in", "user", "--json")
+            self.assertEqual(code, 0, err)
+            self.assertEqual([r["id"] for r in json.loads(out)], want)
+
     def test_parse(self):
         self.omp()
         th = self.read_session(OMP_ID)
@@ -1596,11 +1623,11 @@ class ListFindTests(Base):
         first = self.claude(rows, age=120)
         second = self.claude(rows, sid=CLAUDE_ID2, age=3600)
         self.assertEqual(search("--no-cache"), [CLAUDE_ID, CLAUDE_ID2])
-        self.assertFalse(list(Path(self.tmp).rglob("v1.sqlite")))
+        self.assertFalse(list(Path(self.tmp).rglob("v*.sqlite")))
         self.assertEqual(search("--since", "10m"), [CLAUDE_ID])
         self.assertEqual(search("-n", "1"), [CLAUDE_ID])
         self.assertEqual(search(), [CLAUDE_ID, CLAUDE_ID2])
-        cache, = Path(self.tmp).rglob("v1.sqlite")
+        cache, = Path(self.tmp).rglob("v*.sqlite")
         with sqlite3.connect(cache) as db:
             self.assertEqual(db.execute("select count(*) from sessions").fetchone()[0], 2)
         write_jsonl(first, [dict(type="user", message=dict(content="unrelated"))])

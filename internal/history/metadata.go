@@ -167,6 +167,10 @@ func Peek(e *Entry) Info {
 						info.Cwd = str(r["cwd"])
 					case "title", "title_change":
 						info.Title = first(str(r["title"]), info.Title)
+					case "custom_message":
+						if info.Prompt == "" {
+							info.Prompt = ompSkillPrompt(r)
+						}
 					}
 				}
 				if m["role"] == "assistant" {

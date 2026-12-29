@@ -12,8 +12,19 @@ var (
 	ompLegacyHeader = regexp.MustCompile(`(?m)^\[([^\]#\r\n]+)(?:#[^\]\r\n]*)?\]`)
 )
 
+func ompSkillPrompt(r map[string]any) string {
+	if r["type"] != "custom_message" || r["customType"] != "skill-prompt" || r["attribution"] != "user" {
+		return ""
+	}
+	// The expanded content includes the skill instructions, not just what the user typed.
+	return str(object(r["details"])["prompt"])
+}
+
 func ompTyped(r map[string]any) bool {
-	return str(r["type"]) == "message" && str(object(r["message"])["role"]) == "user"
+	if r["type"] == "message" {
+		return object(r["message"])["role"] == "user"
+	}
+	return ompSkillPrompt(r) != ""
 }
 
 func ompTool(block map[string]any, cwd string) *Item {
@@ -111,6 +122,10 @@ func parseOMP(th *Thread) error {
 					}
 					th.addAttachment(kind + ": " + Clip1(toolJSON(data), 120))
 				}
+			}
+		case "custom_message":
+			if prompt := ompSkillPrompt(r); prompt != "" {
+				th.addPrompt(ts, "user", prompt, 0)
 			}
 		case "reset_boundary":
 			th.addNote(ts, "[context reset]")

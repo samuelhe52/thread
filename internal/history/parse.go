@@ -185,6 +185,10 @@ func activeRows(rows []map[string]any, idKey, parentKey, altKey string, typed fu
 			switch str(r["type"]) {
 			case "user", "assistant", "message":
 				last = r
+			case "custom_message":
+				if typed(r) {
+					last = r
+				}
 			}
 		}
 	}

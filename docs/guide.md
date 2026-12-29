@@ -21,6 +21,8 @@ thread meta ID                        # one line per turn
 
 `grep` uses Go regular expressions. Add `-F` for literal text. Most reading commands accept `--agent` to search one agent's sessions and `--json` for scripts.
 
+For OMP skill invocations, `read`, `grep` and `find` use the prompt you typed, including `/skill:name`, not the expanded skill instructions.
+
 `read` shows when each turn started and ended and how long it took. JSON output from `read` and `meta` has `end_ts` and `duration_ms` for each turn. They are null while a turn is running or when no reliable end time was recorded. Antigravity end times come from its conversation database, so they are also null if that is missing.
 
 ## Live sessions
